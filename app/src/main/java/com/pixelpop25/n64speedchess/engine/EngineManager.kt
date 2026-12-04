@@ -257,6 +257,7 @@ class EngineManager(private val context: Context) {
                 }
             }
             sendCommand("uci")
+            sendCommand("isready")
         } catch (e: Exception) {
             _isEngineReady.value = (_backendMode.value == EngineBackendMode.AUTO_ONLINE_FIRST)
             val msg = e.message ?: "unknown error"
@@ -266,6 +267,79 @@ class EngineManager(private val context: Context) {
         }
         val ok = withTimeoutOrNull(6_000) { _isEngineReady.first { it } }
         return if (ok == true) null else "Offline engine did not answer"
+    }
+
+    /**
+     * Parse a single line of UCI output from the offline engine process.
+     * Handles "uciok", "readyok", "info ...", and "bestmove ...".
+     */
+    private fun parseUciLine(line: String) {
+        val trimmed = line.trim()
+        when {
+            trimmed == "uciok" || trimmed == "readyok" -> {
+                _isEngineReady.value = true
+                val label = prefs.getString("engine_label", "Offline UCI Engine") ?: "Offline UCI Engine"
+                _engineName.value = label
+            }
+            trimmed.startsWith("bestmove") -> {
+                // e.g. "bestmove e2e4 ponder e7e5"
+                val parts = trimmed.split(Regex("\\s+"))
+                val move = parts.getOrNull(1)?.takeIf { it != "(none)" }.orEmpty()
+                val current = _currentEval.value
+                _currentEval.value = current.copy(
+                    bestMove = move,
+                    pvLine = if (current.pvLine.isEmpty() && move.isNotEmpty()) listOf(move) else current.pvLine,
+                    sourceLabel = "Offline UCI"
+                )
+            }
+            trimmed.startsWith("info") && " score " in trimmed -> {
+                // Minimal info parser for depth / score / pv
+                var depth = 0
+                var scoreCp = 0
+                var mateIn: Int? = null
+                val tokens = trimmed.split(Regex("\\s+"))
+                var i = 0
+                while (i < tokens.size) {
+                    when (tokens[i]) {
+                        "depth" -> depth = tokens.getOrNull(i + 1)?.toIntOrNull() ?: depth
+                        "score" -> {
+                            val kind = tokens.getOrNull(i + 1)
+                            val value = tokens.getOrNull(i + 2)?.toIntOrNull()
+                            if (kind == "cp" && value != null) {
+                                scoreCp = value
+                                mateIn = null
+                            } else if (kind == "mate" && value != null) {
+                                mateIn = value
+                                scoreCp = if (value > 0) 10000 else -10000
+                            }
+                        }
+                        "pv" -> {
+                            val pv = tokens.drop(i + 1).filter { it.matches(Regex("[a-h][1-8][a-h][1-8][qrbn]?")) }
+                            _currentEval.value = EngineEval(
+                                depth = depth,
+                                scoreCp = scoreCp,
+                                mateIn = mateIn,
+                                bestMove = pv.firstOrNull().orEmpty(),
+                                pvLine = pv,
+                                sourceLabel = "Offline UCI"
+                            )
+                            return
+                        }
+                    }
+                    i++
+                }
+                // No pv in this info line — still update score/depth
+                if (depth > 0 || scoreCp != 0 || mateIn != null) {
+                    val current = _currentEval.value
+                    _currentEval.value = current.copy(
+                        depth = if (depth > 0) depth else current.depth,
+                        scoreCp = scoreCp,
+                        mateIn = mateIn,
+                        sourceLabel = "Offline UCI"
+                    )
+                }
+            }
+        }
     }
 
     fun sendCommand(cmd: String) {

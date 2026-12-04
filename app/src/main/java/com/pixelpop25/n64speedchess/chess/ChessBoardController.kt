@@ -253,7 +253,8 @@ class ChessBoardController(
 
         val sqMatch = Regex("([a-h])([1-8])$").find(withoutPromo) ?: return false
         val toC = sqMatch.groupValues[1][0] - 'a'
-        val toR = 8 - sqMatch.groupValues[2].digitToInt()
+        // groupValues returns String; digitToInt() is a Char extension
+        val toR = 8 - sqMatch.groupValues[2][0].digitToInt()
         val prefix = withoutPromo.substring(0, sqMatch.range.first).replace("x", "")
 
         val pieceType = when {
