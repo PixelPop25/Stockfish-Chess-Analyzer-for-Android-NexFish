@@ -1,6 +1,11 @@
 package com.pixelpop25.n64speedchess.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,14 +32,34 @@ import kotlin.math.tanh
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
+    pulse: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = LocalNexusColors.current
+    val infinite = rememberInfiniteTransition(label = "pulse")
+    val pulseAlpha by infinite.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAlpha"
+    )
+    val borderColor = if (pulse) colors.accent.copy(alpha = pulseAlpha) else colors.border
+
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(colors.card)
-            .border(1.dp, colors.border, RoundedCornerShape(16.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        colors.card.copy(alpha = 0.92f),
+                        colors.card.copy(alpha = 0.78f)
+                    )
+                )
+            )
+            .border(1.2.dp, borderColor, RoundedCornerShape(16.dp))
             .padding(16.dp),
         content = content
     )
@@ -107,6 +132,39 @@ fun MomentumBar(
 }
 
 @Composable
+fun InsightBanner(
+    text: String,
+    isMate: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (text.isBlank()) return
+    val colors = LocalNexusColors.current
+    val infinite = rememberInfiniteTransition(label = "insight")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Reverse),
+        label = "insightAlpha"
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isMate) colors.danger.copy(alpha = 0.2f) else colors.accent.copy(alpha = 0.15f))
+            .border(1.dp, if (isMate) colors.danger.copy(alpha = alpha) else colors.accent.copy(alpha = alpha), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Text(
+            text = text,
+            color = if (isMate) colors.danger else colors.accent,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
 fun ChessBoardView(
     controller: ChessBoardController,
     selectedSquare: Pair<Int, Int>?,
@@ -114,23 +172,32 @@ fun ChessBoardView(
     boardVersion: Int,
     lastMoveFrom: Pair<Int, Int>? = null,
     lastMoveTo: Pair<Int, Int>? = null,
+    flipped: Boolean = false,
+    arrowFrom: Pair<Int, Int>? = null,
+    arrowTo: Pair<Int, Int>? = null,
     onSquareClick: (Int, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalNexusColors.current
-    val trigger = boardVersion // force recomposition
+    @Suppress("UNUSED_VARIABLE")
+    val trigger = boardVersion
     val kingInCheck = if (controller.isInCheck) controller.findKing(controller.activeColor) else null
+
+    fun mapRow(r: Int) = if (flipped) 7 - r else r
+    fun mapCol(c: Int) = if (flipped) 7 - c else c
 
     Column(
         modifier = modifier
             .aspectRatio(1f)
-            .shadow(8.dp, RoundedCornerShape(12.dp))
+            .shadow(10.dp, RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
-            .border(2.dp, colors.accentSoft.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .border(2.dp, colors.accentSoft.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
     ) {
-        for (r in 0..7) {
+        for (displayR in 0..7) {
             Row(modifier = Modifier.weight(1f)) {
-                for (c in 0..7) {
+                for (displayC in 0..7) {
+                    val r = mapRow(displayR)
+                    val c = mapCol(displayC)
                     val isLight = (r + c) % 2 == 0
                     val isSelected = selectedSquare == (r to c)
                     val isTarget = (r to c) in legalTargets
@@ -139,10 +206,13 @@ fun ChessBoardView(
                     val isCheckSquare = kingInCheck == (r to c)
                     val piece = controller.board[r][c]
                     val isCaptureTarget = isTarget && piece != null
+                    val isArrowEnd = arrowTo == (r to c)
+                    val isArrowStart = arrowFrom == (r to c)
 
                     val bgColor = when {
                         isCheckSquare -> BoardCheckGlow
                         isSelected -> BoardSelected
+                        isArrowEnd || isArrowStart -> colors.accent.copy(alpha = 0.35f)
                         isLastFrom || isLastTo -> BoardLastMove
                         isLight -> BoardLightSquare
                         else -> BoardDarkSquare
@@ -158,7 +228,6 @@ fun ChessBoardView(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        // Legal move indicators
                         if (isTarget && piece == null) {
                             Box(
                                 modifier = Modifier
@@ -174,20 +243,17 @@ fun ChessBoardView(
                                     .border(3.dp, BoardCapture, RoundedCornerShape(2.dp))
                             )
                         }
-
                         if (piece != null) {
-                            // Slightly larger, high-contrast unicode pieces (matches reference style)
                             Text(
                                 text = piece.unicodeSymbol(),
                                 fontSize = 32.sp,
-                                color = if (piece.color == PieceColor.WHITE) Color(0xFFFFF8F0) else Color(0xFF1A1410),
-                                // Add a soft text shadow for depth
-                                modifier = Modifier
+                                color = if (piece.color == PieceColor.WHITE)
+                                    Color(0xFFFFF8F0) else Color(0xFF1A1410)
                             )
                         }
-
-                        // Checkmate "fallen king" visual cue
-                        if (controller.isCheckmate && piece?.type == PieceType.KING && piece.color == controller.activeColor) {
+                        if (controller.isCheckmate && piece?.type == PieceType.KING &&
+                            piece.color == controller.activeColor
+                        ) {
                             Text(
                                 text = "✝",
                                 fontSize = 14.sp,

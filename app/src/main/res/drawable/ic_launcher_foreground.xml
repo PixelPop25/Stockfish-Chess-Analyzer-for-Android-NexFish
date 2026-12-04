@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Gold crown / king silhouette -->
+    <path
+        android:fillColor="#C4A35A"
+        android:pathData="M54,28 L62,42 L74,38 L68,52 L80,60 L64,62 L60,78 L54,68 L48,78 L44,62 L28,60 L40,52 L34,38 L46,42 Z"/>
+    <!-- Board hint -->
+    <path
+        android:fillColor="#B58863"
+        android:pathData="M36,82 h36 v6 h-36 z"/>
+    <path
+        android:fillColor="#E8D0A9"
+        android:pathData="M40,84 h8 v2 h-8 z"/>
+    <path
+        android:fillColor="#E8D0A9"
+        android:pathData="M52,84 h8 v2 h-8 z"/>
+    <path
+        android:fillColor="#E8D0A9"
+        android:pathData="M64,84 h4 v2 h-4 z"/>
+</vector>

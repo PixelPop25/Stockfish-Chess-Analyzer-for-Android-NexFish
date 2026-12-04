@@ -25,8 +25,30 @@ data class EngineEval(
     val mateIn: Int? = null,
     val bestMove: String = "",
     val pvLine: List<String> = emptyList(),
-    val sourceLabel: String = "Online Stockfish"
-)
+    /** MultiPV lines: "1. e2e4 (+0.32)" style strings for the UI */
+    val multipvLines: List<String> = emptyList(),
+    val sourceLabel: String = "Online Stockfish",
+    /** Human-readable insight, e.g. "Mate in 4" or "White is clearly better" */
+    val insight: String = ""
+) {
+    companion object {
+        fun buildInsight(scoreCp: Int, mateIn: Int?, bestMove: String): String {
+            return when {
+                mateIn != null && mateIn > 0 -> "Mate in $mateIn"
+                mateIn != null && mateIn < 0 -> "Mate in ${-mateIn} (against you)"
+                mateIn != null && mateIn == 0 -> "Checkmate"
+                scoreCp >= 500 -> "Winning advantage"
+                scoreCp >= 200 -> "Clear advantage"
+                scoreCp >= 80 -> "Slight edge"
+                scoreCp <= -500 -> "Losing position"
+                scoreCp <= -200 -> "Clear disadvantage"
+                scoreCp <= -80 -> "Slightly worse"
+                bestMove.isNotBlank() -> "Equal — best is $bestMove"
+                else -> ""
+            }
+        }
+    }
+}
 
 enum class EngineBackendMode {
     AUTO_ONLINE_FIRST,
@@ -258,6 +280,8 @@ class EngineManager(private val context: Context) {
             }
             sendCommand("uci")
             sendCommand("isready")
+            sendCommand("setoption name MultiPV value 5")
+            sendCommand("setoption name Threads value 2")
         } catch (e: Exception) {
             _isEngineReady.value = (_backendMode.value == EngineBackendMode.AUTO_ONLINE_FIRST)
             val msg = e.message ?: "unknown error"
@@ -273,6 +297,10 @@ class EngineManager(private val context: Context) {
      * Parse a single line of UCI output from the offline engine process.
      * Handles "uciok", "readyok", "info ...", and "bestmove ...".
      */
+    // Accumulator for MultiPV lines during a single search
+    private val multipvBuffer = sortedMapOf<Int, String>()
+    private var lastSearchDepth = 0
+
     private fun parseUciLine(line: String) {
         val trimmed = line.trim()
         when {
@@ -282,26 +310,31 @@ class EngineManager(private val context: Context) {
                 _engineName.value = label
             }
             trimmed.startsWith("bestmove") -> {
-                // e.g. "bestmove e2e4 ponder e7e5"
                 val parts = trimmed.split(Regex("\\s+"))
                 val move = parts.getOrNull(1)?.takeIf { it != "(none)" }.orEmpty()
                 val current = _currentEval.value
+                val lines = if (multipvBuffer.isNotEmpty()) multipvBuffer.values.toList() else current.multipvLines
                 _currentEval.value = current.copy(
-                    bestMove = move,
+                    bestMove = move.ifBlank { current.bestMove },
                     pvLine = if (current.pvLine.isEmpty() && move.isNotEmpty()) listOf(move) else current.pvLine,
+                    multipvLines = lines,
+                    insight = EngineEval.buildInsight(current.scoreCp, current.mateIn, move.ifBlank { current.bestMove }),
                     sourceLabel = "Offline UCI"
                 )
+                multipvBuffer.clear()
             }
-            trimmed.startsWith("info") && " score " in trimmed -> {
-                // Minimal info parser for depth / score / pv
+            trimmed.startsWith("info") && (" score " in trimmed || " pv " in trimmed) -> {
                 var depth = 0
                 var scoreCp = 0
                 var mateIn: Int? = null
+                var multipvIndex = 1
+                var pv = emptyList<String>()
                 val tokens = trimmed.split(Regex("\\s+"))
                 var i = 0
                 while (i < tokens.size) {
                     when (tokens[i]) {
                         "depth" -> depth = tokens.getOrNull(i + 1)?.toIntOrNull() ?: depth
+                        "multipv" -> multipvIndex = tokens.getOrNull(i + 1)?.toIntOrNull() ?: 1
                         "score" -> {
                             val kind = tokens.getOrNull(i + 1)
                             val value = tokens.getOrNull(i + 2)?.toIntOrNull()
@@ -314,27 +347,45 @@ class EngineManager(private val context: Context) {
                             }
                         }
                         "pv" -> {
-                            val pv = tokens.drop(i + 1).filter { it.matches(Regex("[a-h][1-8][a-h][1-8][qrbn]?")) }
-                            _currentEval.value = EngineEval(
-                                depth = depth,
-                                scoreCp = scoreCp,
-                                mateIn = mateIn,
-                                bestMove = pv.firstOrNull().orEmpty(),
-                                pvLine = pv,
-                                sourceLabel = "Offline UCI"
-                            )
-                            return
+                            pv = tokens.drop(i + 1).filter { it.matches(Regex("[a-h][1-8][a-h][1-8][qrbn]?")) }
+                            i = tokens.size
+                            continue
                         }
                     }
                     i++
                 }
-                // No pv in this info line — still update score/depth
-                if (depth > 0 || scoreCp != 0 || mateIn != null) {
+                if (depth > 0) lastSearchDepth = depth
+                if (pv.isNotEmpty()) {
+                    val scoreLabel = when {
+                        mateIn != null -> "M${kotlin.math.abs(mateIn)}"
+                        else -> String.format("%+.2f", scoreCp / 100.0)
+                    }
+                    val lineStr = "$multipvIndex. ${pv.first()}  ($scoreLabel  d$depth)"
+                    multipvBuffer[multipvIndex] = lineStr
+
+                    // Primary line (multipv 1) drives the main eval
+                    if (multipvIndex == 1) {
+                        _currentEval.value = EngineEval(
+                            depth = depth,
+                            scoreCp = scoreCp,
+                            mateIn = mateIn,
+                            bestMove = pv.first(),
+                            pvLine = pv,
+                            multipvLines = multipvBuffer.values.toList(),
+                            insight = EngineEval.buildInsight(scoreCp, mateIn, pv.first()),
+                            sourceLabel = "Offline UCI"
+                        )
+                    } else {
+                        val cur = _currentEval.value
+                        _currentEval.value = cur.copy(multipvLines = multipvBuffer.values.toList())
+                    }
+                } else if (depth > 0 || scoreCp != 0 || mateIn != null) {
                     val current = _currentEval.value
                     _currentEval.value = current.copy(
                         depth = if (depth > 0) depth else current.depth,
                         scoreCp = scoreCp,
                         mateIn = mateIn,
+                        insight = EngineEval.buildInsight(scoreCp, mateIn, current.bestMove),
                         sourceLabel = "Offline UCI"
                     )
                 }
@@ -368,26 +419,24 @@ class EngineManager(private val context: Context) {
     }
 
     fun analyzeFen(fen: String, depth: Int = 12) {
-        if (isOfflineProcessRunning() && _backendMode.value == EngineBackendMode.FORCE_OFFLINE_UCI) {
-            sendCommand("stop")
-            sendCommand("position fen $fen")
-            sendCommand("go depth $depth")
-            return
-        }
+        multipvBuffer.clear()
         if (isOfflineProcessRunning()) {
             sendCommand("stop")
+            sendCommand("setoption name MultiPV value 5")
             sendCommand("position fen $fen")
-            sendCommand("go depth $depth")
+            sendCommand("go depth ${depth.coerceIn(6, 22)}")
             return
         }
         queryOnlineStockfish(fen, depth.coerceIn(4, 15))
     }
 
     fun requestBestMove(fen: String, moveTimeMs: Int = 800) {
+        multipvBuffer.clear()
         if (isOfflineProcessRunning()) {
             sendCommand("stop")
+            sendCommand("setoption name MultiPV value 3")
             sendCommand("position fen $fen")
-            sendCommand("go movetime $moveTimeMs")
+            sendCommand("go movetime ${moveTimeMs.coerceIn(100, 30_000)}")
             return
         }
         val targetDepth = when {
@@ -427,12 +476,22 @@ class EngineManager(private val context: Context) {
                         val reportedDepth = json.optInt("depth", depth)
 
                         _isEngineReady.value = true
+                        val pv = if (continuation.isNotEmpty()) continuation else listOfNotNull(bestMove.ifEmpty { null })
+                        val scoreLabel = when {
+                            mateVal != null -> "M${kotlin.math.abs(mateVal)}"
+                            else -> String.format("%+.2f", scoreCp / 100.0)
+                        }
                         _currentEval.value = EngineEval(
                             depth = reportedDepth,
                             scoreCp = scoreCp,
                             mateIn = mateVal,
                             bestMove = bestMove,
-                            pvLine = if (continuation.isNotEmpty()) continuation else listOfNotNull(bestMove.ifEmpty { null }),
+                            pvLine = pv,
+                            multipvLines = if (bestMove.isNotBlank())
+                                listOf("1. $bestMove  ($scoreLabel  d$reportedDepth)") +
+                                    pv.drop(1).take(4).mapIndexed { i, m -> "${i + 2}. $m" }
+                            else emptyList(),
+                            insight = EngineEval.buildInsight(scoreCp, mateVal, bestMove),
                             sourceLabel = "Online Stockfish"
                         )
                         conn.disconnect()
@@ -472,12 +531,23 @@ class EngineManager(private val context: Context) {
                         }
                     }
                     _isEngineReady.value = true
+                    val finalPv = if (pv.isNotEmpty()) pv else listOfNotNull(move.ifEmpty { null })
+                    val scoreLabel = when {
+                        mate != null -> "M${kotlin.math.abs(mate)}"
+                        else -> String.format("%+.2f", cp / 100.0)
+                    }
+                    val d = json.optInt("depth", depth)
                     _currentEval.value = EngineEval(
-                        depth = json.optInt("depth", depth),
+                        depth = d,
                         scoreCp = cp,
                         mateIn = mate,
                         bestMove = move,
-                        pvLine = if (pv.isNotEmpty()) pv else listOfNotNull(move.ifEmpty { null }),
+                        pvLine = finalPv,
+                        multipvLines = if (move.isNotBlank())
+                            listOf("1. $move  ($scoreLabel  d$d)") +
+                                finalPv.drop(1).take(4).mapIndexed { i, m -> "${i + 2}. $m" }
+                        else emptyList(),
+                        insight = EngineEval.buildInsight(cp, mate, move),
                         sourceLabel = "Online Chess-API"
                     )
                 }
