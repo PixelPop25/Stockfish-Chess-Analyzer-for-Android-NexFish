@@ -1,0 +1,85 @@
+name: Build N64 Speedchess APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-extract uploaded ZIP to root and overwrite
+        shell: bash
+        run: |
+          shopt -s nullglob
+          zip_files=(*.zip drop/*.zip zip_updates/*.zip)
+
+          if [ ${#zip_files[@]} -gt 0 ]; then
+            for zf in "${zip_files[@]}"; do
+              echo "Extracting $zf to repository root..."
+              # If the zip contains a single top-level wrapper folder (e.g., N64Speedchess/...), flatten it into root
+              top_dir=$(unzip -Z -1 "$zf" | head -n 1 | cut -d'/' -f1)
+              file_count=$(unzip -Z -1 "$zf" | sed '/\/$/d' | wc -l)
+              top_dir_matches=$(unzip -Z -1 "$zf" | sed '/\/$/d' | grep -c "^${top_dir}/" || true)
+
+              tmp_extract=$(mktemp -d)
+              unzip -oq "$zf" -d "$tmp_extract"
+
+              if [ -n "$top_dir" ] && [ "$file_count" -gt 0 ] && [ "$file_count" -eq "$top_dir_matches" ]; then
+                cp -rf "$tmp_extract/$top_dir/." ./
+              else
+                cp -rf "$tmp_extract/." ./
+              fi
+
+              rm -rf "$tmp_extract"
+              rm -f "$zf"
+              echo "Overwrote root files and removed $zf"
+            done
+
+            # Ensure gradlew is executable if included in the zip
+            if [ -f "./gradlew" ]; then
+              chmod +x ./gradlew
+            fi
+
+            # Commit extracted/overwritten files and delete the processed zip
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --staged --quiet; then
+              git commit -m "chore: auto-extract and overwrite root from uploaded ZIP"
+              git push
+            fi
+          else
+            echo "No ZIP archive found to extract. Proceeding straight to Gradle build."
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew assembleDebug --stacktrace
+          else
+            gradle assembleDebug --stacktrace
+          fi
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: N64-Speedchess-Debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
