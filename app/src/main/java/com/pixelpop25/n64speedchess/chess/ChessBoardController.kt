@@ -216,6 +216,77 @@ class ChessBoardController(
         return true
     }
 
+    fun applySanMove(san: String): Boolean {
+        val clean = san.replace("+", "").replace("#", "").trim()
+        if (clean == "O-O" || clean == "0-0") {
+            val row = if (activeColor == PieceColor.WHITE) 7 else 0
+            if (board[row][4]?.type == PieceType.KING) {
+                board[row][6] = board[row][4]
+                board[row][4] = null
+                board[row][5] = board[row][7]
+                board[row][7] = null
+                if (activeColor == PieceColor.BLACK) fullMoveNumber++
+                activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
+                return true
+            }
+            return false
+        }
+        if (clean == "O-O-O" || clean == "0-0-0") {
+            val row = if (activeColor == PieceColor.WHITE) 7 else 0
+            if (board[row][4]?.type == PieceType.KING) {
+                board[row][2] = board[row][4]
+                board[row][4] = null
+                board[row][3] = board[row][0]
+                board[row][0] = null
+                if (activeColor == PieceColor.BLACK) fullMoveNumber++
+                activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
+                return true
+            }
+            return false
+        }
+
+        val promoMatch = Regex("=([QRNB])$").find(clean)
+        val promoType = promoMatch?.groupValues?.get(1)?.let { sym ->
+            PieceType.entries.find { it.symbol.toString() == sym }
+        }
+        val withoutPromo = promoMatch?.let { clean.substring(0, it.range.first) } ?: clean
+
+        val sqMatch = Regex("([a-h])([1-8])$").find(withoutPromo) ?: return false
+        val toC = sqMatch.groupValues[1][0] - 'a'
+        val toR = 8 - sqMatch.groupValues[2].digitToInt()
+        val prefix = withoutPromo.substring(0, sqMatch.range.first).replace("x", "")
+
+        val pieceType = when {
+            prefix.isEmpty() || prefix.first().isLowerCase() -> PieceType.PAWN
+            else -> PieceType.entries.find { it.symbol == prefix.first() } ?: PieceType.PAWN
+        }
+        val hint = if (pieceType == PieceType.PAWN) {
+            prefix.filter { it in 'a'..'h' || it in '1'..'8' }
+        } else {
+            prefix.drop(1)
+        }
+
+        for (r in 0..7) {
+            for (c in 0..7) {
+                val p = board[r][c]
+                if (p != null && p.color == activeColor && p.type == pieceType) {
+                    val fileChar = ('a' + c).toString()
+                    val rankChar = (8 - r).toString()
+                    val matchesHint = hint.all { h -> h.toString() == fileChar || h.toString() == rankChar }
+                    if (matchesHint && (toR to toC) in generatePieceTargets(r, c, p)) {
+                        val movedPiece = if (promoType != null) ChessPiece(promoType, p.color) else p
+                        board[toR][toC] = movedPiece
+                        board[r][c] = null
+                        if (activeColor == PieceColor.BLACK) fullMoveNumber++
+                        activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     fun toFen(): String {
         val sb = StringBuilder()
         for (r in 0..7) {

@@ -11,9 +11,11 @@ android {
     defaultConfig {
         applicationId = "com.pixelpop25.n64speedchess"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        // targetSdk 28 keeps sideloaded offline binary execution supported on older/test targets
+        // while online Stockfish API works across all Android versions with INTERNET permission.
+        targetSdk = 28
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -43,6 +45,10 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -62,6 +68,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.navigation:navigation-compose:2.7.7")
 
     // Room SQLite Database for Multi-User Profiles

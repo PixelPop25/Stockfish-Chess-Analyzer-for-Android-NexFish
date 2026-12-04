@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.sp
 import com.pixelpop25.n64speedchess.chess.*
 import com.pixelpop25.n64speedchess.data.AppDatabase
 import com.pixelpop25.n64speedchess.data.UserProfile
+import com.pixelpop25.n64speedchess.engine.EngineBackendMode
+import com.pixelpop25.n64speedchess.engine.EngineEval
 import com.pixelpop25.n64speedchess.engine.EngineManager
 import com.pixelpop25.n64speedchess.ui.components.ChessBoardView
 import com.pixelpop25.n64speedchess.ui.components.GlassCard
@@ -65,33 +67,22 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
     val engineName by engineManager.engineName.collectAsState()
     val isEngineReady by engineManager.isEngineReady.collectAsState()
     val currentEval by engineManager.currentEval.collectAsState()
+    val backendMode by engineManager.backendMode.collectAsState()
 
-    var statusBanner by remember { mutableStateOf("Select your external UCI engine binary to begin.") }
-
-    val enginePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let {
-            scope.launch {
-                statusBanner = "Installing engine into internal executable sandbox..."
-                val res = engineManager.installEngineBinary(it)
-                statusBanner = res.fold(
-                    onSuccess = { name -> "Engine Ready: $name" },
-                    onFailure = { err -> "Engine Load Error: ${err.message}" }
-                )
-            }
-        }
+    var statusBanner by remember {
+        mutableStateOf("Online Stockfish active by default. Optionally pick a folder for an offline UCI engine.")
     }
 
-    val nnuePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         uri?.let {
             scope.launch {
-                val res = engineManager.installNnueFile(it)
+                statusBanner = "Scanning folder and copying offline engine..."
+                val res = engineManager.installFromFolder(it)
                 statusBanner = res.fold(
-                    onSuccess = { name -> "NNUE Weights Loaded: $name" },
-                    onFailure = { err -> "NNUE Error: ${err.message}" }
+                    onSuccess = { msg -> "Offline Engine Ready: $msg" },
+                    onFailure = { err -> "Offline Engine Error: ${err.message} (Online Stockfish still active)" }
                 )
             }
         }
@@ -101,6 +92,7 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
     var boardVersion by remember { mutableIntStateOf(0) }
     var selectedSquare by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var legalTargets by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
+    var moveHistory by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var savedMainlineFen by remember { mutableStateOf<String?>(null) }
     var isSandboxMode by remember { mutableStateOf(false) }
@@ -133,9 +125,9 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
                         modifier = Modifier.padding(end = 12.dp)
                     ) {
                         Text(
-                            text = if (isEngineReady) "UCI ONLINE" else "NO ENGINE",
+                            text = if (isEngineReady) currentEval.sourceLabel.uppercase() else "OFFLINE ONLY",
                             color = if (isEngineReady) BrilliantCyan else BlunderRed,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
@@ -183,6 +175,7 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
                     activeUsername = activeUsername,
                     profiles = profiles,
                     engineName = engineName,
+                    backendMode = backendMode,
                     statusBanner = statusBanner,
                     onSelectProfile = { activeUsername = it },
                     onCreateProfile = { name ->
@@ -191,8 +184,9 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
                             activeUsername = name
                         }
                     },
-                    onPickEngine = { enginePicker.launch(arrayOf("*/*")) },
-                    onPickNnue = { nnuePicker.launch(arrayOf("*/*")) }
+                    onPickFolder = { folderPicker.launch(null) },
+                    onToggleBackendMode = { mode -> engineManager.setBackendMode(mode) },
+                    onQuickPlay = { currentScreen = AppScreen.PLAY_VARIANTS }
                 )
 
                 AppScreen.PLAY_VARIANTS -> PlayBoardView(
@@ -202,6 +196,7 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
                     legalTargets = legalTargets,
                     currentEval = currentEval,
                     isSandboxMode = isSandboxMode,
+                    moveHistory = moveHistory,
                     onSquareClick = { r, c ->
                         val sel = selectedSquare
                         if (sel != null && (r to c) in legalTargets) {
@@ -209,8 +204,11 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
                             selectedSquare = null
                             legalTargets = emptyList()
                             boardVersion++
-                            if (uci != null && isEngineReady) {
-                                engineManager.analyzeFen(controller.toFen())
+                            if (uci != null) {
+                                moveHistory = moveHistory + uci
+                                if (isEngineReady) {
+                                    engineManager.analyzeFen(controller.toFen())
+                                }
                             }
                         } else {
                             selectedSquare = r to c
@@ -221,15 +219,24 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
                         controller.resetBoard(variant)
                         selectedSquare = null
                         legalTargets = emptyList()
+                        moveHistory = emptyList()
                         boardVersion++
+                        if (isEngineReady) engineManager.analyzeFen(controller.toFen(), depth = 10)
                     },
                     onSetElo = { elo -> engineManager.setEloStrength(elo) },
                     onEngineAutoMove = {
-                        if (isEngineReady && currentEval.bestMove.length >= 4) {
-                            controller.applyUciMove(currentEval.bestMove)
-                            boardVersion++
-                            engineManager.analyzeFen(controller.toFen())
+                        if (isEngineReady) {
+                            if (currentEval.bestMove.length >= 4 && controller.applyUciMove(currentEval.bestMove)) {
+                                moveHistory = moveHistory + currentEval.bestMove
+                                boardVersion++
+                                engineManager.analyzeFen(controller.toFen())
+                            } else {
+                                engineManager.requestBestMove(controller.toFen())
+                            }
                         }
+                    },
+                    onAnalyzeNow = {
+                        if (isEngineReady) engineManager.analyzeFen(controller.toFen(), depth = 12)
                     },
                     onToggleSandbox = {
                         if (!isSandboxMode) {
@@ -244,8 +251,12 @@ fun N64SpeedchessApp(engineManager: EngineManager, database: AppDatabase) {
                 )
 
                 AppScreen.PGN_ANALYZER -> PgnAnalyzerView(
-                    onLoadPgnToBoard = { parsed ->
+                    onLoadPgnToBoard = { parsed, plyCount ->
                         controller.loadFen(parsed.startingFen)
+                        parsed.moves.take(plyCount).forEach { san ->
+                            controller.applySanMove(san)
+                        }
+                        moveHistory = parsed.moves.take(plyCount)
                         boardVersion++
                         currentScreen = AppScreen.PLAY_VARIANTS
                         if (isEngineReady) engineManager.analyzeFen(controller.toFen())
@@ -272,11 +283,13 @@ fun DashboardView(
     activeUsername: String,
     profiles: List<UserProfile>,
     engineName: String,
+    backendMode: EngineBackendMode,
     statusBanner: String,
     onSelectProfile: (String) -> Unit,
     onCreateProfile: (String) -> Unit,
-    onPickEngine: () -> Unit,
-    onPickNnue: () -> Unit
+    onPickFolder: () -> Unit,
+    onToggleBackendMode: (EngineBackendMode) -> Unit,
+    onQuickPlay: () -> Unit
 ) {
     var newUsernameInput by remember { mutableStateOf("") }
     val activeProfile = profiles.find { it.username == activeUsername }
@@ -284,24 +297,37 @@ fun DashboardView(
     LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             GlassCard {
-                Text("EXTERNAL UCI ENGINE LOADER", color = CyanGlow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("ENGINE & ONLINE STOCKFISH STATUS", color = CyanGlow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(engineName, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(statusBanner, color = TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = backendMode == EngineBackendMode.AUTO_ONLINE_FIRST,
+                        onClick = { onToggleBackendMode(EngineBackendMode.AUTO_ONLINE_FIRST) },
+                        label = { Text("Online Default", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = backendMode == EngineBackendMode.FORCE_OFFLINE_UCI,
+                        onClick = { onToggleBackendMode(EngineBackendMode.FORCE_OFFLINE_UCI) },
+                        label = { Text("Offline UCI Only", fontSize = 11.sp) }
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = onPickEngine,
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
+                        onClick = onQuickPlay,
+                        colors = ButtonDefaults.buttonColors(containerColor = BrilliantCyan),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Select Engine Binary")
+                        Text("Play Now", color = MidnightBg, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = onPickNnue,
+                        onClick = onPickFolder,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Load .NNUE File", color = CyanGlow)
+                        Text("Offline Folder", color = CyanGlow)
                     }
                 }
             }
@@ -366,12 +392,14 @@ fun PlayBoardView(
     boardVersion: Int,
     selectedSquare: Pair<Int, Int>?,
     legalTargets: List<Pair<Int, Int>>,
-    currentEval: com.pixelpop25.n64speedchess.engine.EngineEval,
+    currentEval: EngineEval,
     isSandboxMode: Boolean,
+    moveHistory: List<String>,
     onSquareClick: (Int, Int) -> Unit,
     onSelectVariant: (GameVariant) -> Unit,
     onSetElo: (Int) -> Unit,
     onEngineAutoMove: () -> Unit,
+    onAnalyzeNow: () -> Unit,
     onToggleSandbox: () -> Unit
 ) {
     var targetElo by remember { mutableFloatStateOf(1500f) }
@@ -398,11 +426,22 @@ fun PlayBoardView(
                 ) {
                     Text(
                         text = if (currentEval.bestMove.isNotEmpty())
-                            "Top Line: ${currentEval.pvLine.take(4).joinToString(" ")}"
-                        else "Make a move or load engine",
+                            "Best: ${currentEval.bestMove} (d${currentEval.depth}) • ${currentEval.pvLine.take(3).joinToString(" ")}"
+                        else "Tap Evaluate or make a move",
                         color = CyanGlow,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onAnalyzeNow) {
+                        Text("Eval", color = BrilliantCyan, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (moveHistory.isNotEmpty()) {
+                    Text(
+                        text = "Moves (${moveHistory.size}): ${moveHistory.takeLast(8).joinToString(" ")}",
+                        color = TextSecondary,
+                        fontSize = 11.sp
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -412,7 +451,7 @@ fun PlayBoardView(
                         colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Play Best Move", fontSize = 12.sp)
+                        Text("Engine Move", fontSize = 12.sp)
                     }
                     Button(
                         onClick = onToggleSandbox,
@@ -449,7 +488,7 @@ fun PlayBoardView(
                             .padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(variant.displayName, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(variant.description, color = TextSecondary, fontSize = 11.sp)
                         }
@@ -462,9 +501,10 @@ fun PlayBoardView(
 }
 
 @Composable
-fun PgnAnalyzerView(onLoadPgnToBoard: (PgnParser.ParsedGame) -> Unit) {
+fun PgnAnalyzerView(onLoadPgnToBoard: (PgnParser.ParsedGame, Int) -> Unit) {
     var rawPgn by remember { mutableStateOf("") }
     var parsedPreview by remember { mutableStateOf<PgnParser.ParsedGame?>(null) }
+    var scrubberPly by remember { mutableFloatStateOf(0f) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GlassCard {
@@ -474,24 +514,28 @@ fun PgnAnalyzerView(onLoadPgnToBoard: (PgnParser.ParsedGame) -> Unit) {
                 value = rawPgn,
                 onValueChange = { rawPgn = it },
                 placeholder = { Text("Paste any PGN or move list from Chess.com / Lichess...") },
-                modifier = Modifier.fillMaxWidth().height(160.dp)
+                modifier = Modifier.fillMaxWidth().height(140.dp)
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = { parsedPreview = PgnParser.parseRawPgn(rawPgn) },
+                    onClick = {
+                        val p = PgnParser.parseRawPgn(rawPgn)
+                        parsedPreview = p
+                        scrubberPly = p.moves.size.toFloat()
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Parse with Regex")
+                    Text("Parse PGN")
                 }
                 Button(
-                    onClick = { parsedPreview?.let { onLoadPgnToBoard(it) } },
+                    onClick = { parsedPreview?.let { onLoadPgnToBoard(it, scrubberPly.toInt()) } },
                     enabled = parsedPreview != null,
                     colors = ButtonDefaults.buttonColors(containerColor = BrilliantCyan),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Analyze on Board", color = MidnightBg)
+                    Text("Load to Board", color = MidnightBg)
                 }
             }
         }
@@ -500,8 +544,15 @@ fun PgnAnalyzerView(onLoadPgnToBoard: (PgnParser.ParsedGame) -> Unit) {
             GlassCard {
                 Text("DETECTED METADATA", color = CyanGlow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Text("Starting Turn: ${parsed.startingColor} (Move #${parsed.startingMoveNumber})", color = TextPrimary)
-                Text("Extracted Plies: ${parsed.moves.size}", color = TextPrimary)
-                Text("Clean Tokens: ${parsed.moves.take(16).joinToString(" ")}...", color = TextSecondary, fontSize = 12.sp)
+                Text("Extracted Plies: ${parsed.moves.size} • Replay Ply: ${scrubberPly.toInt()}", color = TextPrimary)
+                if (parsed.moves.isNotEmpty()) {
+                    Slider(
+                        value = scrubberPly,
+                        onValueChange = { scrubberPly = it },
+                        valueRange = 0f..parsed.moves.size.toFloat()
+                    )
+                }
+                Text("Clean Tokens: ${parsed.moves.take(16).joinToString(" ")}", color = TextSecondary, fontSize = 12.sp)
             }
         }
     }
