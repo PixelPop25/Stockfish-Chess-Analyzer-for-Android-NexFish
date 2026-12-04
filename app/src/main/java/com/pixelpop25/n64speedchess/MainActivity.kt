@@ -125,18 +125,19 @@ fun NexusApp(
     var lastMoveTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var engineStrength by remember { mutableIntStateOf(1500) }
     var boardFlipped by remember { mutableStateOf(false) }
+    var branchMode by remember { mutableStateOf(false) }
+    var mainlineFen by remember { mutableStateOf<String?>(null) }
+    var previewArrowFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var previewArrowTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var timeControl by remember { mutableStateOf(TimeControl.BLITZ_3_2) }
     var premoveFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var premoveTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var vsEngine by remember { mutableStateOf(true) }
-    var activeModeId by remember { mutableStateOf("core_STANDARD") }
 
-    // Branching ("Try variations") state
-    var isBranching by remember { mutableStateOf(false) }
-    var branchDepth by remember { mutableIntStateOf(0) }
-
-    // Eval 5-move rollout arrows
-    var evalArrows by remember { mutableStateOf<List<Pair<Pair<Int, Int>, Pair<Int, Int>>>>(emptyList()) }
+    // Always-on evaluation from cold start
+    LaunchedEffect(Unit) {
+        engineManager.analyzeFen(controller.toFen(), depth = 12)
+    }
 
     // Puzzle state
     var currentPuzzle by remember { mutableStateOf(PuzzleBank.random()) }
@@ -146,23 +147,10 @@ fun NexusApp(
     var puzzleArrowTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var puzzleFeedback by remember { mutableStateOf("") }
 
-    fun triggerAutoEval() {
-        scope.launch {
-            engineManager.setEloStrength(engineStrength)
-            engineManager.analyzeFen(controller.toFen(), depth = 14)
-        }
-    }
-
-    // Always evaluate automatically on launch
-    LaunchedEffect(Unit) {
-        triggerAutoEval()
-    }
-
-    fun refreshBoard(clearArrows: Boolean = true) {
+    fun refreshBoard() {
         boardVersion++
         selectedSquare = null
         legalTargets = emptyList()
-        if (clearArrows) evalArrows = emptyList()
     }
 
     fun uciToSquares(uci: String): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
@@ -173,18 +161,18 @@ fun NexusApp(
     }
 
     fun playEngineReply() {
-        if (isBranching) return
         scope.launch {
             val fen = controller.toFen()
             engineManager.setEloStrength(engineStrength)
             engineManager.requestBestMove(fen, moveTimeMs = 700)
-            delay(850)
+            delay(900)
             val uci = engineManager.currentEval.value.bestMove
             if (uci.isNotBlank() && controller.applyUciMove(uci)) {
                 uciToSquares(uci)?.let { (f, t) ->
                     lastMoveFrom = f; lastMoveTo = t
                 }
                 refreshBoard()
+                // Apply premove if set
                 val pf = premoveFrom
                 val pt = premoveTo
                 if (pf != null && pt != null && !controller.isCheckmate && !controller.isStalemate) {
@@ -199,70 +187,17 @@ fun NexusApp(
                         premoveFrom = null; premoveTo = null
                     }
                 }
-                triggerAutoEval()
-            }
-        }
-    }
-
-    fun applyCandidateMove(uci: String) {
-        val cleanUci = uci.trim().take(5).split(" ").first()
-        if (cleanUci.length >= 4 && controller.applyUciMove(cleanUci)) {
-            uciToSquares(cleanUci)?.let { (f, t) ->
-                lastMoveFrom = f
-                lastMoveTo = t
-            }
-            if (isBranching) branchDepth++
-            refreshBoard()
-            triggerAutoEval()
-            if (vsEngine && !isBranching && !controller.isCheckmate && !controller.isStalemate) {
-                playEngineReply()
-            }
-        }
-    }
-
-    fun playFiveMoveEvalRollout() {
-        scope.launch {
-            var pv = currentEval.pvLine.take(5)
-            if (pv.isEmpty()) {
                 engineManager.analyzeFen(controller.toFen(), depth = 14)
-                delay(750)
-                pv = engineManager.currentEval.value.pvLine.take(5)
             }
-            if (pv.isEmpty() && currentEval.bestMove.isNotBlank()) {
-                pv = listOf(currentEval.bestMove)
-            }
-            if (pv.isEmpty()) return@launch
-
-            if (!isBranching) {
-                isBranching = true
-                branchDepth = 0
-            }
-            val collectedArrows = mutableListOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
-            for (mv in pv) {
-                val squares = uciToSquares(mv)
-                if (controller.applyUciMove(mv)) {
-                    branchDepth++
-                    if (squares != null) {
-                        collectedArrows.add(squares)
-                        lastMoveFrom = squares.first
-                        lastMoveTo = squares.second
-                    }
-                    evalArrows = collectedArrows.toList()
-                    boardVersion++
-                    delay(260)
-                } else {
-                    break
-                }
-            }
-            triggerAutoEval()
         }
     }
 
     fun onSquareTapped(r: Int, c: Int) {
         if (controller.isCheckmate || controller.isStalemate) return
 
+        // Premove mode: when it's not our turn (engine thinking), queue a premove
         val ourColor = if (boardFlipped) PieceColor.BLACK else PieceColor.WHITE
-        if (vsEngine && !isBranching && controller.activeColor != ourColor) {
+        if (vsEngine && controller.activeColor != ourColor) {
             val sel = selectedSquare
             if (sel != null) {
                 premoveFrom = sel
@@ -275,7 +210,11 @@ fun NexusApp(
                 val piece = controller.board[r][c]
                 if (piece != null && piece.color == ourColor) {
                     selectedSquare = r to c
-                    legalTargets = controller.getLegalTargets(r, c)
+                    // show pseudo targets for premove preview
+                    legalTargets = controller.getLegalTargets(r, c).ifEmpty {
+                        // allow selecting even if not active color for premove
+                        emptyList()
+                    }
                     boardVersion++
                 }
                 return
@@ -288,11 +227,11 @@ fun NexusApp(
             if (uci != null) {
                 lastMoveFrom = sel
                 lastMoveTo = r to c
-                if (isBranching) branchDepth++
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (controller.isInCheck) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 refreshBoard()
-                triggerAutoEval()
-                if (vsEngine && !isBranching && !controller.isCheckmate && !controller.isStalemate) {
+                scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
+                if (vsEngine && !controller.isCheckmate && !controller.isStalemate) {
                     playEngineReply()
                 }
             }
@@ -317,8 +256,8 @@ fun NexusApp(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.bg),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("N64 ", color = colors.accent, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp)
-                        Text("SPEEDCHESS", color = colors.textPrimary, fontWeight = FontWeight.Light, letterSpacing = 0.8.sp)
+                        Text("N64 ", color = colors.accent, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                        Text("SPEEDCHESS", color = colors.textPrimary, fontWeight = FontWeight.Light, letterSpacing = 1.sp)
                     }
                 },
                 actions = {
@@ -396,57 +335,96 @@ fun NexusApp(
                     currentEval = currentEval,
                     engineStrength = engineStrength,
                     boardFlipped = boardFlipped,
-                    isBranching = isBranching,
-                    evalArrows = evalArrows,
+                    branchMode = branchMode,
                     timeControl = timeControl,
                     vsEngine = vsEngine,
                     premoveActive = premoveFrom != null,
-                    activeModeId = activeModeId,
+                    arrowFrom = previewArrowFrom,
+                    arrowTo = previewArrowTo,
                     onStrengthChange = { engineStrength = it },
                     onTimeControlChange = { timeControl = it },
                     onVsEngineChange = { vsEngine = it },
                     onSquareClick = { r, c -> onSquareTapped(r, c) },
                     onFlip = { boardFlipped = !boardFlipped },
-                    onToggleBranch = {
-                        if (isBranching) {
-                            // Exit branch mode and rewind variation moves cleanly
-                            repeat(branchDepth) { controller.undoMove() }
-                            branchDepth = 0
-                            isBranching = false
-                            lastMoveFrom = null; lastMoveTo = null
-                            refreshBoard()
-                            triggerAutoEval()
-                        } else {
-                            isBranching = true
-                            branchDepth = 0
-                            refreshBoard()
-                        }
-                    },
                     onEngineMove = { playEngineReply() },
                     onUndo = {
                         if (controller.undoMove()) {
-                            if (isBranching && branchDepth > 0) {
-                                branchDepth--
-                                if (branchDepth == 0) isBranching = false
-                            }
                             lastMoveFrom = null; lastMoveTo = null
                             premoveFrom = null; premoveTo = null
+                            previewArrowFrom = null; previewArrowTo = null
                             refreshBoard()
-                            triggerAutoEval()
+                            scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
                         }
                     },
-                    onSelectMode = { mode ->
-                        activeModeId = mode.id
-                        isBranching = false
-                        branchDepth = 0
-                        controller.resetBoard(mode.variant, mode.fen)
+                    onBranchToggle = {
+                        if (!branchMode) {
+                            mainlineFen = controller.toFen()
+                            branchMode = true
+                        } else {
+                            mainlineFen?.let { controller.loadFen(it) }
+                            mainlineFen = null
+                            branchMode = false
+                            lastMoveFrom = null; lastMoveTo = null
+                            refreshBoard()
+                            scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
+                        }
+                    },
+                    onEvalPreview = {
+                        scope.launch {
+                            engineManager.setEloStrength(engineStrength)
+                            engineManager.analyzeFen(controller.toFen(), depth = 14)
+                            delay(800)
+                            val pv = engineManager.currentEval.value.pvLine.take(5)
+                            val saved = controller.toFen()
+                            for (uci in pv) {
+                                if (controller.applyUciMove(uci)) {
+                                    uciToSquares(uci)?.let { (f, t) ->
+                                        previewArrowFrom = f
+                                        previewArrowTo = t
+                                        lastMoveFrom = f
+                                        lastMoveTo = t
+                                    }
+                                    refreshBoard()
+                                    delay(550)
+                                } else break
+                            }
+                            delay(400)
+                            controller.loadFen(saved)
+                            previewArrowFrom = null
+                            previewArrowTo = null
+                            refreshBoard()
+                            engineManager.analyzeFen(controller.toFen(), depth = 14)
+                        }
+                    },
+                    onPlaySuggestion = { uci ->
+                        if (controller.applyUciMove(uci)) {
+                            uciToSquares(uci)?.let { (f, t) ->
+                                lastMoveFrom = f; lastMoveTo = t
+                            }
+                            refreshBoard()
+                            scope.launch {
+                                engineManager.analyzeFen(controller.toFen(), depth = 14)
+                            }
+                            if (vsEngine && !controller.isCheckmate && !branchMode) {
+                                playEngineReply()
+                            }
+                        }
+                    },
+                    onNewGame = { v ->
+                        controller.resetBoard(v)
                         lastMoveFrom = null; lastMoveTo = null
                         premoveFrom = null; premoveTo = null
+                        branchMode = false; mainlineFen = null
+                        previewArrowFrom = null; previewArrowTo = null
                         refreshBoard()
-                        triggerAutoEval()
+                        scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 12) }
                     },
-                    onRequestEvalRollout = { playFiveMoveEvalRollout() },
-                    onPlaySuggestedMove = { uci -> applyCandidateMove(uci) }
+                    onRequestEval = {
+                        scope.launch {
+                            engineManager.setEloStrength(engineStrength)
+                            engineManager.analyzeFen(controller.toFen(), depth = 14)
+                        }
+                    }
                 )
 
                 AppScreen.ACADEMY -> AcademyScreen(
@@ -527,6 +505,7 @@ fun NexusApp(
                                 puzzleArrowFrom = f; puzzleArrowTo = t
                             }
                             puzzleFeedback = "Solved for you — not counted"
+                            // streak not incremented
                             refreshBoard()
                         }
                     },
@@ -551,11 +530,8 @@ fun NexusApp(
                 AppScreen.PGN -> PgnScreen(
                     controller = controller,
                     onLoaded = {
-                        isBranching = false
-                        branchDepth = 0
                         lastMoveFrom = null; lastMoveTo = null
                         refreshBoard()
-                        triggerAutoEval()
                     }
                 )
 
@@ -583,6 +559,7 @@ fun NexusApp(
     }
 }
 
+
 // ===================== PLAY =====================
 
 @Composable
@@ -596,36 +573,33 @@ fun PlayScreen(
     currentEval: EngineEval,
     engineStrength: Int,
     boardFlipped: Boolean,
-    isBranching: Boolean,
-    evalArrows: List<Pair<Pair<Int, Int>, Pair<Int, Int>>>,
+    branchMode: Boolean,
     timeControl: TimeControl,
     vsEngine: Boolean,
     premoveActive: Boolean,
-    activeModeId: String,
+    arrowFrom: Pair<Int, Int>?,
+    arrowTo: Pair<Int, Int>?,
     onStrengthChange: (Int) -> Unit,
     onTimeControlChange: (TimeControl) -> Unit,
     onVsEngineChange: (Boolean) -> Unit,
     onSquareClick: (Int, Int) -> Unit,
     onFlip: () -> Unit,
-    onToggleBranch: () -> Unit,
     onEngineMove: () -> Unit,
     onUndo: () -> Unit,
-    onSelectMode: (GameModeSpec) -> Unit,
-    onRequestEvalRollout: () -> Unit,
-    onPlaySuggestedMove: (String) -> Unit
+    onBranchToggle: () -> Unit,
+    onEvalPreview: () -> Unit,
+    onPlaySuggestion: (String) -> Unit,
+    onNewGame: (GameVariant) -> Unit,
+    onRequestEval: () -> Unit
 ) {
     val colors = LocalNexusColors.current
-    val activeMode = remember(activeModeId) {
-        GameModeCatalog.allModes.find { it.id == activeModeId } ?: GameModeCatalog.allModes.first()
-    }
-
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
-        // Game Over banner (only at end of game; no jumping "Check!" tag during play)
+        // Game-over only (no shifting Check! banner)
         if (controller.isCheckmate || controller.isStalemate) {
             GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp), pulse = true) {
                 Text(
@@ -638,14 +612,23 @@ fun PlayScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Button(
-                    onClick = { onSelectMode(activeMode) },
+                    onClick = { onNewGame(controller.variant) },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("New Game", color = if (colors.isDark) colors.bg else Color.White) }
             }
         }
 
-        // Always-visible Eval / Momentum Bar (shown at launch, equal material, and after undo)
+        // Insight (mate etc.) — does not replace eval bar
+        if (currentEval.insight.isNotBlank() && currentEval.mateIn != null) {
+            InsightBanner(
+                text = currentEval.insight,
+                isMate = true,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
+
+        // ALWAYS-ON eval bar (even at 0.0)
         MomentumBar(
             scoreCp = currentEval.scoreCp,
             mateIn = currentEval.mateIn,
@@ -660,325 +643,138 @@ fun PlayScreen(
             lastMoveFrom = lastMoveFrom,
             lastMoveTo = lastMoveTo,
             flipped = boardFlipped,
-            isBranching = isBranching,
-            extraArrows = evalArrows,
+            branchMode = branchMode,
+            arrowFrom = arrowFrom,
+            arrowTo = arrowTo,
             onSquareClick = onSquareClick,
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (isBranching) {
-            Text(
-                "Branch mode active — exploring variations (tap 🌿 to return)",
-                color = colors.accent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+        if (branchMode) {
+            Text("Branch mode — exploring side lines", color = colors.accent, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp))
         } else if (premoveActive) {
-            Text(
-                "Premove queued",
-                color = colors.accent,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            Text("Premove set", color = colors.accent, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp))
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Compact 5-button action bar: Undo, Branch, Engine Move (primary), Eval, Flip Board
+        // ---- 5-button compact bar ----
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. Undo
-            Surface(
-                onClick = onUndo,
-                enabled = controller.canUndo(),
-                shape = RoundedCornerShape(10.dp),
-                color = colors.card,
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
-                modifier = Modifier.weight(0.72f).height(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("↩️", fontSize = 18.sp)
-                }
-            }
-
-            // 2. Branch (Try variations)
-            Surface(
-                onClick = onToggleBranch,
-                shape = RoundedCornerShape(10.dp),
-                color = if (isBranching) Color.White.copy(alpha = 0.25f) else colors.card,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (isBranching) Color.White else colors.border
-                ),
-                modifier = Modifier.weight(0.72f).height(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("🌿", fontSize = 18.sp)
-                }
-            }
-
-            // 3. Engine Move (kept as primary pill button)
+            // Undo
+            TextButton("↩️", onClick = onUndo, modifier = Modifier.weight(1f), colors = colors)
+            // Branch
+            TextButton(
+                if (branchMode) "🌿✓" else "🌿",
+                onClick = onBranchToggle,
+                modifier = Modifier.weight(1f),
+                colors = colors,
+                highlighted = branchMode
+            )
+            // Engine Move (primary)
             Button(
                 onClick = onEngineMove,
                 enabled = !controller.isCheckmate && !controller.isStalemate,
+                modifier = Modifier.weight(1.6f).height(44.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp),
-                modifier = Modifier.weight(1.55f).height(44.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
             ) {
-                Text(
-                    "Engine Move",
-                    color = if (colors.isDark) colors.bg else Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    maxLines = 1
-                )
+                Text("Engine Move", color = if (colors.isDark) colors.bg else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
+            // Eval preview
+            TextButton("🔮", onClick = onEvalPreview, modifier = Modifier.weight(1f), colors = colors)
+            // Flip
+            TextButton("🔄", onClick = onFlip, modifier = Modifier.weight(1f), colors = colors)
+        }
 
-            // 4. Eval (plays 5 moves ahead with arrows)
-            Surface(
-                onClick = onRequestEvalRollout,
-                shape = RoundedCornerShape(10.dp),
-                color = if (evalArrows.isNotEmpty()) colors.accent.copy(alpha = 0.2f) else colors.card,
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
-                modifier = Modifier.weight(0.72f).height(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("🔮", fontSize = 18.sp)
-                }
-            }
-
-            // 5. Flip Board
-            Surface(
-                onClick = onFlip,
-                shape = RoundedCornerShape(10.dp),
-                color = colors.card,
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
-                modifier = Modifier.weight(0.72f).height(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("🔄", fontSize = 18.sp)
-                }
-            }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = vsEngine,
+                onClick = { onVsEngineChange(!vsEngine) },
+                label = { Text(if (vsEngine) "vs Engine" else "Free play", fontSize = 12.sp) }
+            )
         }
 
         Spacer(Modifier.height(12.dp))
 
-        // Top 5 Engine Suggested Moves (always active, plain-English, all 5 highlighted & tappable)
+        // Engine suggestions — all equal cards, English, tappable
         GlassCard(Modifier.fillMaxWidth(), pulse = currentEval.mateIn != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "ENGINE SUGGESTIONS",
-                    color = colors.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    if (currentEval.depth > 0) "Depth ${currentEval.depth}" else "Analyzing…",
-                    color = colors.textSecondary,
-                    fontSize = 11.sp
-                )
-            }
+            Text("ENGINE SUGGESTIONS", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Spacer(Modifier.height(8.dp))
 
-            val rawCandidates = remember(currentEval, boardVersion) {
-                val uciRegex = Regex("\b([a-h][1-8][a-h][1-8][qrbn]?)\b")
-                val parsed = mutableListOf<Pair<String, String>>()
-                if (currentEval.multipvLines.isNotEmpty()) {
-                    currentEval.multipvLines.take(5).forEach { line ->
-                        val m = uciRegex.find(line)?.groupValues?.get(1)
-                        val scoreTag = Regex("\(([^)]+)\)").find(line)?.groupValues?.get(1).orEmpty()
-                        if (m != null) parsed.add(m to scoreTag)
+            val suggestions: List<Pair<String, String>> = buildList {
+                // Prefer multipvLines; fall back to bestMove + pv
+                val raw = currentEval.multipvLines.ifEmpty {
+                    buildList {
+                        if (currentEval.bestMove.isNotBlank()) {
+                            val score = when {
+                                currentEval.mateIn != null -> "M${kotlin.math.abs(currentEval.mateIn!!)}"
+                                else -> String.format("%+.2f", currentEval.scoreCp / 100.0)
+                            }
+                            add("1. ${currentEval.bestMove}  ($score  d${currentEval.depth})")
+                        }
+                        currentEval.pvLine.drop(1).take(4).forEachIndexed { i, mv ->
+                            add("${i + 2}. $mv")
+                        }
                     }
                 }
-                if (parsed.isEmpty()) {
-                    val mainScore = when {
-                        currentEval.mateIn != null -> "M${kotlin.math.abs(currentEval.mateIn!!)}"
-                        else -> String.format("%+.2f", currentEval.scoreCp / 100.0)
-                    }
-                    if (currentEval.bestMove.isNotBlank()) {
-                        parsed.add(currentEval.bestMove to mainScore)
-                    }
-                    currentEval.pvLine.drop(1).take(4).forEach { mv ->
-                        if (parsed.size < 5) parsed.add(mv to "")
-                    }
+                raw.take(5).forEachIndexed { idx, line ->
+                    val num = idx + 1
+                    val uci = line.removePrefix("$num.").trim()
+                        .split(Regex("\\s+"))
+                        .firstOrNull { it.matches(Regex("[a-h][1-8][a-h][1-8][qrbn]?")) }
+                        ?: currentEval.bestMove
+                    val scorePart = Regex("""\(([^)]+)\)""").find(line)?.groupValues?.getOrNull(1) ?: ""
+                    val english = MoveLanguage.describeUci(uci, controller)
+                    val label = if (scorePart.isNotBlank()) "$english  ·  $scorePart" else english
+                    add(uci to label)
                 }
-                parsed.take(5)
             }
 
-            if (rawCandidates.isEmpty()) {
-                Text(
-                    "Evaluating position…",
-                    color = colors.textSecondary,
-                    fontSize = 13.sp
-                )
+            if (suggestions.isEmpty()) {
+                Text("Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
             } else {
-                rawCandidates.forEachIndexed { idx, (uci, scoreTag) ->
-                    val plainText = PlainEnglishMoveFormatter.formatUci(uci, controller.board)
+                suggestions.forEach { (uci, label) ->
                     Surface(
                         color = colors.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
-                            .border(
-                                width = 1.dp,
-                                color = if (idx == 0) colors.accent.copy(alpha = 0.65f) else colors.border,
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .clickable { onPlaySuggestedMove(uci) }
+                            .clickable { if (uci.isNotBlank()) onPlaySuggestion(uci) }
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${idx + 1}. $plainText",
-                                color = colors.textPrimary,
-                                fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (scoreTag.isNotBlank()) {
-                                Text(
-                                    text = scoreTag,
-                                    color = colors.accent,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // Horizontal Game Modes Browser (120+ modes with clear win rules)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "GAME MODES (${GameModeCatalog.allModes.size})",
-                color = colors.accent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
-            )
-            Text(
-                activeMode.category,
-                color = colors.textSecondary,
-                fontSize = 11.sp
-            )
-        }
-
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(GameModeCatalog.allModes, key = { it.id }) { mode ->
-                val isSelected = mode.id == activeModeId
-                Surface(
-                    color = if (isSelected) colors.accent.copy(alpha = 0.18f) else colors.card,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .width(210.dp)
-                        .border(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) colors.accent else colors.border,
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .clickable { onSelectMode(mode) }
-                ) {
-                    Column(Modifier.padding(12.dp)) {
                         Text(
-                            text = mode.category.uppercase(),
-                            color = colors.accent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = mode.title,
+                            label,
                             color = colors.textPrimary,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 14.sp,
-                            maxLines = 1
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = mode.description,
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 2
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                         )
                     }
                 }
             }
         }
 
-        // Clear Rule Box for the currently active mode
-        Surface(
-            color = colors.surface,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-                .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-        ) {
-            Text(
-                text = "Rules · ${activeMode.ruleSummary}",
-                color = colors.textSecondary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
-        }
-
         Spacer(Modifier.height(12.dp))
 
-        // Strength + time + vs Engine toggle
         GlassCard(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "ENGINE  $engineStrength ELO",
-                    color = colors.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                FilterChip(
-                    selected = vsEngine,
-                    onClick = { onVsEngineChange(!vsEngine) },
-                    label = { Text(if (vsEngine) "vs Engine" else "2-Player / Free", fontSize = 11.sp) }
-                )
-            }
+            Text("ENGINE  $engineStrength ELO", color = colors.accent, fontSize = 11.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Slider(
                 value = engineStrength.toFloat(),
                 onValueChange = { onStrengthChange(it.toInt()) },
                 valueRange = 800f..2800f, steps = 19,
                 colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent)
             )
-            Text("TIME CONTROL", color = colors.accent, fontSize = 11.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(top = 8.dp))
+            Text("TIME", color = colors.accent, fontSize = 11.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TimeControl.entries.forEach { tc ->
@@ -990,10 +786,63 @@ fun PlayScreen(
                 }
             }
         }
+
+        Spacer(Modifier.height(14.dp))
+        Text("GAME MODES", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 8.dp))
+
+        GameVariant.byCategory().forEach { (category, variants) ->
+            Text(category.uppercase(), color = colors.textSecondary, fontSize = 11.sp,
+                fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(variants) { variant ->
+                    Surface(
+                        color = if (controller.variant == variant) colors.accent.copy(alpha = 0.18f) else colors.card,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .width(170.dp)
+                            .clickable { onNewGame(variant) }
+                            .border(
+                                1.dp,
+                                if (controller.variant == variant) colors.accent else colors.border,
+                                RoundedCornerShape(12.dp)
+                            )
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(variant.displayName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(variant.winRule, color = colors.textSecondary, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
-// ===================== ACADEMY =====================
+@Composable
+private fun TextButton(
+    emoji: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    colors: NexusColors,
+    highlighted: Boolean = false
+) {
+    Surface(
+        color = if (highlighted) colors.accent.copy(alpha = 0.2f) else colors.card,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .height(44.dp)
+            .clickable(onClick = onClick)
+            .border(1.dp, if (highlighted) colors.accent else colors.border, RoundedCornerShape(12.dp)),
+        contentColor = colors.textPrimary
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(emoji, fontSize = 20.sp)
+        }
+    }
+}
+
+// ===================== ACADEMY (puzzles + openings, no elo cal) =====================
 
 @Composable
 fun AcademyScreen(
@@ -1097,7 +946,7 @@ fun AcademyScreen(
                         .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                         .clickable {
                             controller.resetBoard(GameVariant.STANDARD)
-                            onLoadPuzzle(currentPuzzle)
+                            onLoadPuzzle(currentPuzzle) // keep puzzle board separate later
                         }
                 ) {
                     Column(Modifier.padding(14.dp)) {
@@ -1111,34 +960,23 @@ fun AcademyScreen(
     }
 }
 
-// ===================== PGN / GAMES IMPORTER (Lichess, FIDE, Checkmate Chess, Standard PGN) =====================
+// ===================== PGN (simple) =====================
 
 @Composable
 fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
     val colors = LocalNexusColors.current
     var text by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
-    var gameSummary by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().padding(bottom = 16.dp)) {
         GlassCard(Modifier.fillMaxWidth()) {
-            Text(
-                "Import Game (Lichess, FIDE, Checkmate Chess, PGN)",
-                color = colors.textPrimary,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp
-            )
+            Text("Paste your game", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = {
-                    Text(
-                        "[Site "Checkmate Chess"]\n1. e4 c5 2. Qg4 Nc6 …",
-                        color = colors.textSecondary
-                    )
-                },
-                modifier = Modifier.fillMaxWidth().height(180.dp),
+                placeholder = { Text("1. e4 e5 2. Nf3 …", color = colors.textSecondary) },
+                modifier = Modifier.fillMaxWidth().height(160.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = colors.accent,
                     unfocusedBorderColor = colors.border,
@@ -1149,37 +987,21 @@ fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
-                    val parsed = PgnParser.parseRawPgn(text)
-                    controller.resetBoard(GameVariant.STANDARD, parsed.startingFen)
-                    var ok = 0
-                    for (san in parsed.moves) {
-                        if (controller.applySanMove(san)) ok++ else break
-                    }
-                    if (ok > 0) {
-                        val white = parsed.headers["White"] ?: "White"
-                        val black = parsed.headers["Black"] ?: "Black"
-                        val whiteElo = parsed.headers["WhiteElo"]?.let { " ($it)" }.orEmpty()
-                        val blackElo = parsed.headers["BlackElo"]?.let { " ($it)" }.orEmpty()
-                        val res = parsed.result?.let { " · Result: $it" }.orEmpty()
-                        gameSummary = "${parsed.sourceApp}: $white$whiteElo vs $black$blackElo$res"
-                        status = "Loaded $ok / ${parsed.moves.size} moves onto board"
-                        onLoaded()
-                    } else {
-                        gameSummary = ""
-                        status = "Couldn't parse moves — paste valid PGN or SAN notation"
-                    }
+                    val game = PgnParser.parse(text)
+                    val ok = PgnParser.replay(controller, game)
+                    val white = game.headers["White"] ?: "?"
+                    val black = game.headers["Black"] ?: "?"
+                    status = if (ok > 0) "Loaded $ok moves · $white vs $black"
+                    else "Couldn't parse — check the moves"
+                    onLoaded()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Load to board", color = if (colors.isDark) colors.bg else Color.White)
             }
-            if (gameSummary.isNotBlank()) {
-                Spacer(Modifier.height(8.dp))
-                Text(gameSummary, color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            }
             if (status.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(status, color = colors.textSecondary, fontSize = 13.sp)
             }
         }
