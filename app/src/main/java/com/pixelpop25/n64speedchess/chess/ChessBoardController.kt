@@ -1,13 +1,51 @@
 package com.pixelpop25.n64speedchess.chess
 
+import kotlin.math.abs
 import kotlin.random.Random
 
+/**
+ * Full legal-move chess controller.
+ * - Pseudo-legal generation filtered so the moving side's king is never left in check.
+ * - Detects check, checkmate, stalemate.
+ * - Supports undo via history stack.
+ * - Basic castling + promotion (queen default). En-passant not yet fully tracked for simplicity
+ *   but king-safety filtering is strict.
+ */
 class ChessBoardController(
     var variant: GameVariant = GameVariant.STANDARD
 ) {
     val board: Array<Array<ChessPiece?>> = Array(8) { arrayOfNulls(8) }
     var activeColor: PieceColor = PieceColor.WHITE
     var fullMoveNumber: Int = 1
+    var halfMoveClock: Int = 0
+
+    // Castling rights (simplified: true if still available)
+    var whiteCanCastleKingside = true
+    var whiteCanCastleQueenside = true
+    var blackCanCastleKingside = true
+    var blackCanCastleQueenside = true
+
+    // Game state
+    var isCheckmate: Boolean = false
+    var isStalemate: Boolean = false
+    var isInCheck: Boolean = false
+    var gameOverReason: String? = null
+
+    // History for undo
+    private data class Snapshot(
+        val fen: String,
+        val whiteCastleK: Boolean,
+        val whiteCastleQ: Boolean,
+        val blackCastleK: Boolean,
+        val blackCastleQ: Boolean,
+        val halfMove: Int,
+        val fullMove: Int,
+        val uci: String,
+        val san: String
+    )
+    private val history = mutableListOf<Snapshot>()
+    val moveHistoryUci: List<String> get() = history.map { it.uci }
+    val moveHistorySan: List<String> get() = history.map { it.san }
 
     init {
         resetBoard(variant)
@@ -18,6 +56,16 @@ class ChessBoardController(
         for (r in 0..7) for (c in 0..7) board[r][c] = null
         activeColor = PieceColor.WHITE
         fullMoveNumber = 1
+        halfMoveClock = 0
+        whiteCanCastleKingside = true
+        whiteCanCastleQueenside = true
+        blackCanCastleKingside = true
+        blackCanCastleQueenside = true
+        isCheckmate = false
+        isStalemate = false
+        isInCheck = false
+        gameOverReason = null
+        history.clear()
 
         when (variant) {
             GameVariant.STANDARD -> setupStandard()
@@ -29,7 +77,13 @@ class ChessBoardController(
             }
             GameVariant.MANDATORY_CAPTURE -> setupStandard()
             GameVariant.HORDE -> setupHorde()
+            GameVariant.ATOMIC -> setupStandard()
+            GameVariant.THREE_CHECK -> setupStandard()
+            GameVariant.KING_OF_THE_HILL -> setupStandard()
+            GameVariant.ANTICHESS -> setupStandard()
+            GameVariant.PAWN_ARMY -> setupPawnArmy()
         }
+        updateCheckStatus()
     }
 
     private fun setupStandard() {
@@ -68,6 +122,11 @@ class ChessBoardController(
             board[6][c] = ChessPiece(PieceType.PAWN, PieceColor.WHITE)
             board[7][c] = ChessPiece(rank[c]!!, PieceColor.WHITE)
         }
+        // 960 castling is more complex; disable for now
+        whiteCanCastleKingside = false
+        whiteCanCastleQueenside = false
+        blackCanCastleKingside = false
+        blackCanCastleQueenside = false
     }
 
     private fun setupHorde() {
@@ -87,39 +146,189 @@ class ChessBoardController(
         for (c in listOf(1, 2, 5, 6)) {
             board[3][c] = ChessPiece(PieceType.PAWN, PieceColor.WHITE)
         }
+        whiteCanCastleKingside = false
+        whiteCanCastleQueenside = false
     }
 
-    fun getPseudoLegalTargets(fromR: Int, fromC: Int): List<Pair<Int, Int>> {
-        val piece = board[fromR][fromC] ?: return emptyList()
-        if (piece.color != activeColor) return emptyList()
+    private fun setupPawnArmy() {
+        for (c in 0..7) {
+            board[0][c] = ChessPiece(PieceType.ROOK, PieceColor.BLACK)
+            board[1][c] = ChessPiece(PieceType.PAWN, PieceColor.BLACK)
+            board[6][c] = ChessPiece(PieceType.PAWN, PieceColor.WHITE)
+            board[7][c] = ChessPiece(PieceType.KING, PieceColor.WHITE).takeIf { c == 4 }
+                ?: ChessPiece(PieceType.PAWN, PieceColor.WHITE)
+        }
+        board[7][4] = ChessPiece(PieceType.KING, PieceColor.WHITE)
+        whiteCanCastleKingside = false
+        whiteCanCastleQueenside = false
+    }
 
-        val rawTargets = generatePieceTargets(fromR, fromC, piece)
+    // ---------- Attack & Check ----------
 
-        if (variant == GameVariant.MANDATORY_CAPTURE) {
-            val anyCaptureExists = anyCaptureAvailable(activeColor)
-            if (anyCaptureExists) {
-                return rawTargets.filter { (tr, tc) -> board[tr][tc] != null }
+    fun isSquareAttacked(r: Int, c: Int, byColor: PieceColor): Boolean {
+        // Pawns
+        val pawnDir = if (byColor == PieceColor.WHITE) 1 else -1
+        for (dc in listOf(-1, 1)) {
+            val pr = r + pawnDir
+            val pc = c + dc
+            if (pr in 0..7 && pc in 0..7) {
+                val p = board[pr][pc]
+                if (p != null && p.color == byColor && p.type == PieceType.PAWN) return true
             }
         }
-        return rawTargets
-    }
-
-    private fun anyCaptureAvailable(color: PieceColor): Boolean {
-        for (r in 0..7) {
-            for (c in 0..7) {
-                val p = board[r][c]
-                if (p != null && p.color == color) {
-                    val targets = generatePieceTargets(r, c, p)
-                    if (targets.any { (tr, tc) -> board[tr][tc]?.color != null && board[tr][tc]?.color != color }) {
-                        return true
-                    }
+        // Knights
+        val knightJumps = listOf(-2 to -1, -2 to 1, -1 to -2, -1 to 2, 1 to -2, 1 to 2, 2 to -1, 2 to 1)
+        for ((dr, dc) in knightJumps) {
+            val nr = r + dr
+            val nc = c + dc
+            if (nr in 0..7 && nc in 0..7) {
+                val p = board[nr][nc]
+                if (p != null && p.color == byColor && p.type == PieceType.KNIGHT) return true
+            }
+        }
+        // King
+        for (dr in -1..1) for (dc in -1..1) {
+            if (dr == 0 && dc == 0) continue
+            val nr = r + dr
+            val nc = c + dc
+            if (nr in 0..7 && nc in 0..7) {
+                val p = board[nr][nc]
+                if (p != null && p.color == byColor && p.type == PieceType.KING) return true
+            }
+        }
+        // Sliding pieces
+        val rookDirs = listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
+        val bishopDirs = listOf(-1 to -1, -1 to 1, 1 to -1, 1 to 1)
+        for ((dr, dc) in rookDirs) {
+            var nr = r + dr
+            var nc = c + dc
+            while (nr in 0..7 && nc in 0..7) {
+                val p = board[nr][nc]
+                if (p != null) {
+                    if (p.color == byColor && (p.type == PieceType.ROOK || p.type == PieceType.QUEEN)) return true
+                    break
                 }
+                nr += dr
+                nc += dc
+            }
+        }
+        for ((dr, dc) in bishopDirs) {
+            var nr = r + dr
+            var nc = c + dc
+            while (nr in 0..7 && nc in 0..7) {
+                val p = board[nr][nc]
+                if (p != null) {
+                    if (p.color == byColor && (p.type == PieceType.BISHOP || p.type == PieceType.QUEEN)) return true
+                    break
+                }
+                nr += dr
+                nc += dc
             }
         }
         return false
     }
 
-    private fun generatePieceTargets(r: Int, c: Int, piece: ChessPiece): List<Pair<Int, Int>> {
+    fun findKing(color: PieceColor): Pair<Int, Int>? {
+        for (r in 0..7) for (c in 0..7) {
+            val p = board[r][c]
+            if (p != null && p.color == color && p.type == PieceType.KING) return r to c
+        }
+        return null
+    }
+
+    private fun updateCheckStatus() {
+        val kingPos = findKing(activeColor)
+        isInCheck = if (kingPos != null) {
+            isSquareAttacked(kingPos.first, kingPos.second, opposite(activeColor))
+        } else {
+            false
+        }
+
+        val hasLegal = hasAnyLegalMove()
+        if (!hasLegal) {
+            if (isInCheck) {
+                isCheckmate = true
+                gameOverReason = if (activeColor == PieceColor.WHITE) "Black wins by checkmate" else "White wins by checkmate"
+            } else {
+                isStalemate = true
+                gameOverReason = "Draw by stalemate"
+            }
+        } else {
+            isCheckmate = false
+            isStalemate = false
+            gameOverReason = null
+        }
+    }
+
+    private fun opposite(c: PieceColor) = if (c == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
+
+    // ---------- Legal moves ----------
+
+    fun getLegalTargets(fromR: Int, fromC: Int): List<Pair<Int, Int>> {
+        if (isCheckmate || isStalemate) return emptyList()
+        val piece = board[fromR][fromC] ?: return emptyList()
+        if (piece.color != activeColor) return emptyList()
+
+        val candidates = generatePseudoLegal(fromR, fromC, piece).toMutableList()
+
+        // Castling
+        if (piece.type == PieceType.KING && fromC == 4 && (fromR == 7 || fromR == 0)) {
+            candidates.addAll(generateCastlingTargets(fromR, piece.color))
+        }
+
+        // Mandatory capture filter
+        if (variant == GameVariant.MANDATORY_CAPTURE) {
+            val anyCapture = anyCaptureAvailable(activeColor)
+            if (anyCapture) {
+                return candidates.filter { (tr, tc) ->
+                    board[tr][tc] != null && isMoveLegal(fromR, fromC, tr, tc)
+                }
+            }
+        }
+
+        return candidates.filter { (tr, tc) -> isMoveLegal(fromR, fromC, tr, tc) }
+    }
+
+    private fun isMoveLegal(fromR: Int, fromC: Int, toR: Int, toC: Int): Boolean {
+        val moving = board[fromR][fromC] ?: return false
+        val captured = board[toR][toC]
+
+        // Make move temporarily
+        board[toR][toC] = moving
+        board[fromR][fromC] = null
+
+        val kingPos = findKing(moving.color)
+        val safe = kingPos == null || !isSquareAttacked(kingPos.first, kingPos.second, opposite(moving.color))
+
+        // Undo
+        board[fromR][fromC] = moving
+        board[toR][toC] = captured
+
+        return safe
+    }
+
+    private fun hasAnyLegalMove(): Boolean {
+        for (r in 0..7) for (c in 0..7) {
+            val p = board[r][c]
+            if (p != null && p.color == activeColor) {
+                if (getLegalTargets(r, c).isNotEmpty()) return true
+            }
+        }
+        return false
+    }
+
+    private fun anyCaptureAvailable(color: PieceColor): Boolean {
+        for (r in 0..7) for (c in 0..7) {
+            val p = board[r][c]
+            if (p != null && p.color == color) {
+                val targets = generatePseudoLegal(r, c, p)
+                if (targets.any { (tr, tc) -> board[tr][tc] != null }) return true
+            }
+        }
+        return false
+    }
+
+    private fun generatePseudoLegal(r: Int, c: Int, piece: ChessPiece): List<Pair<Int, Int>> {
         val targets = mutableListOf<Pair<Int, Int>>()
         fun inBounds(nr: Int, nc: Int) = nr in 0..7 && nc in 0..7
         fun canLand(nr: Int, nc: Int) = inBounds(nr, nc) && board[nr][nc]?.color != piece.color
@@ -162,6 +371,37 @@ class ChessBoardController(
         return targets
     }
 
+    private fun generateCastlingTargets(row: Int, color: PieceColor): List<Pair<Int, Int>> {
+        val result = mutableListOf<Pair<Int, Int>>()
+        val enemy = opposite(color)
+        val canK = if (color == PieceColor.WHITE) whiteCanCastleKingside else blackCanCastleKingside
+        val canQ = if (color == PieceColor.WHITE) whiteCanCastleQueenside else blackCanCastleQueenside
+
+        // Kingside
+        if (canK && board[row][5] == null && board[row][6] == null &&
+            board[row][7]?.type == PieceType.ROOK && board[row][7]?.color == color
+        ) {
+            if (!isSquareAttacked(row, 4, enemy) &&
+                !isSquareAttacked(row, 5, enemy) &&
+                !isSquareAttacked(row, 6, enemy)
+            ) {
+                result.add(row to 6)
+            }
+        }
+        // Queenside
+        if (canQ && board[row][1] == null && board[row][2] == null && board[row][3] == null &&
+            board[row][0]?.type == PieceType.ROOK && board[row][0]?.color == color
+        ) {
+            if (!isSquareAttacked(row, 4, enemy) &&
+                !isSquareAttacked(row, 3, enemy) &&
+                !isSquareAttacked(row, 2, enemy)
+            ) {
+                result.add(row to 2)
+            }
+        }
+        return result
+    }
+
     private fun slide(
         r: Int, c: Int, color: PieceColor,
         dirs: List<Pair<Int, Int>>, out: MutableList<Pair<Int, Int>>
@@ -183,110 +423,138 @@ class ChessBoardController(
         }
     }
 
-    fun makeMove(fromR: Int, fromC: Int, toR: Int, toC: Int): String? {
-        val legal = getPseudoLegalTargets(fromR, fromC)
+    // ---------- Make / Undo moves ----------
+
+    fun makeMove(fromR: Int, fromC: Int, toR: Int, toC: Int, promotion: PieceType = PieceType.QUEEN): String? {
+        if (isCheckmate || isStalemate) return null
+        val legal = getLegalTargets(fromR, fromC)
         if ((toR to toC) !in legal) return null
 
         val movingPiece = board[fromR][fromC] ?: return null
-        board[toR][toC] = if (movingPiece.type == PieceType.PAWN && (toR == 0 || toR == 7)) {
-            ChessPiece(PieceType.QUEEN, movingPiece.color)
+        val captured = board[toR][toC]
+        val isCapture = captured != null
+        val isPawnMove = movingPiece.type == PieceType.PAWN
+
+        // Save snapshot for undo
+        val san = generateSan(fromR, fromC, toR, toC, movingPiece, isCapture, promotion)
+        val uci = buildUci(fromR, fromC, toR, toC, movingPiece, promotion)
+        history.add(
+            Snapshot(
+                fen = toFen(),
+                whiteCastleK = whiteCanCastleKingside,
+                whiteCastleQ = whiteCanCastleQueenside,
+                blackCastleK = blackCanCastleKingside,
+                blackCastleQ = blackCanCastleQueenside,
+                halfMove = halfMoveClock,
+                fullMove = fullMoveNumber,
+                uci = uci,
+                san = san
+            )
+        )
+
+        // Handle castling rook move
+        if (movingPiece.type == PieceType.KING && abs(toC - fromC) == 2) {
+            if (toC == 6) { // kingside
+                board[fromR][5] = board[fromR][7]
+                board[fromR][7] = null
+            } else if (toC == 2) { // queenside
+                board[fromR][3] = board[fromR][0]
+                board[fromR][0] = null
+            }
+        }
+
+        // Promotion
+        val finalPiece = if (movingPiece.type == PieceType.PAWN && (toR == 0 || toR == 7)) {
+            ChessPiece(promotion, movingPiece.color)
         } else {
             movingPiece
         }
+
+        board[toR][toC] = finalPiece
         board[fromR][fromC] = null
 
-        val uci = "${'a' + fromC}${8 - fromR}${'a' + toC}${8 - toR}"
+        // Update castling rights
+        if (movingPiece.type == PieceType.KING) {
+            if (movingPiece.color == PieceColor.WHITE) {
+                whiteCanCastleKingside = false
+                whiteCanCastleQueenside = false
+            } else {
+                blackCanCastleKingside = false
+                blackCanCastleQueenside = false
+            }
+        }
+        if (movingPiece.type == PieceType.ROOK) {
+            if (fromR == 7 && fromC == 0) whiteCanCastleQueenside = false
+            if (fromR == 7 && fromC == 7) whiteCanCastleKingside = false
+            if (fromR == 0 && fromC == 0) blackCanCastleQueenside = false
+            if (fromR == 0 && fromC == 7) blackCanCastleKingside = false
+        }
+        // Rook captured
+        if (captured?.type == PieceType.ROOK) {
+            if (toR == 7 && toC == 0) whiteCanCastleQueenside = false
+            if (toR == 7 && toC == 7) whiteCanCastleKingside = false
+            if (toR == 0 && toC == 0) blackCanCastleQueenside = false
+            if (toR == 0 && toC == 7) blackCanCastleKingside = false
+        }
+
+        // Clocks
+        if (isCapture || isPawnMove) halfMoveClock = 0 else halfMoveClock++
         if (activeColor == PieceColor.BLACK) fullMoveNumber++
-        activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
+
+        activeColor = opposite(activeColor)
+        updateCheckStatus()
         return uci
     }
 
-    fun applyUciMove(uci: String): Boolean {
-        if (uci.length < 4) return false
-        val fromC = uci[0] - 'a'
-        val fromR = 8 - (uci[1] - '0')
-        val toC = uci[2] - 'a'
-        val toR = 8 - (uci[3] - '0')
-        if (fromR !in 0..7 || fromC !in 0..7 || toR !in 0..7 || toC !in 0..7) return false
-        val moving = board[fromR][fromC] ?: return false
-        board[toR][toC] = moving
-        board[fromR][fromC] = null
-        if (activeColor == PieceColor.BLACK) fullMoveNumber++
-        activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
+    fun undoMove(): Boolean {
+        if (history.isEmpty()) return false
+        val snap = history.removeAt(history.lastIndex)
+        loadFen(snap.fen)
+        whiteCanCastleKingside = snap.whiteCastleK
+        whiteCanCastleQueenside = snap.whiteCastleQ
+        blackCanCastleKingside = snap.blackCastleK
+        blackCanCastleQueenside = snap.blackCastleQ
+        halfMoveClock = snap.halfMove
+        fullMoveNumber = snap.fullMove
+        isCheckmate = false
+        isStalemate = false
+        gameOverReason = null
+        updateCheckStatus()
         return true
     }
 
-    fun applySanMove(san: String): Boolean {
-        val clean = san.replace("+", "").replace("#", "").trim()
-        if (clean == "O-O" || clean == "0-0") {
-            val row = if (activeColor == PieceColor.WHITE) 7 else 0
-            if (board[row][4]?.type == PieceType.KING) {
-                board[row][6] = board[row][4]
-                board[row][4] = null
-                board[row][5] = board[row][7]
-                board[row][7] = null
-                if (activeColor == PieceColor.BLACK) fullMoveNumber++
-                activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
-                return true
-            }
-            return false
-        }
-        if (clean == "O-O-O" || clean == "0-0-0") {
-            val row = if (activeColor == PieceColor.WHITE) 7 else 0
-            if (board[row][4]?.type == PieceType.KING) {
-                board[row][2] = board[row][4]
-                board[row][4] = null
-                board[row][3] = board[row][0]
-                board[row][0] = null
-                if (activeColor == PieceColor.BLACK) fullMoveNumber++
-                activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
-                return true
-            }
-            return false
-        }
+    fun canUndo(): Boolean = history.isNotEmpty()
 
-        val promoMatch = Regex("=([QRNB])$").find(clean)
-        val promoType = promoMatch?.groupValues?.get(1)?.let { sym ->
-            PieceType.entries.find { it.symbol.toString() == sym }
-        }
-        val withoutPromo = promoMatch?.let { clean.substring(0, it.range.first) } ?: clean
-
-        val sqMatch = Regex("([a-h])([1-8])$").find(withoutPromo) ?: return false
-        val toC = sqMatch.groupValues[1][0] - 'a'
-        // groupValues returns String; digitToInt() is a Char extension
-        val toR = 8 - sqMatch.groupValues[2][0].digitToInt()
-        val prefix = withoutPromo.substring(0, sqMatch.range.first).replace("x", "")
-
-        val pieceType = when {
-            prefix.isEmpty() || prefix.first().isLowerCase() -> PieceType.PAWN
-            else -> PieceType.entries.find { it.symbol == prefix.first() } ?: PieceType.PAWN
-        }
-        val hint = if (pieceType == PieceType.PAWN) {
-            prefix.filter { it in 'a'..'h' || it in '1'..'8' }
-        } else {
-            prefix.drop(1)
-        }
-
-        for (r in 0..7) {
-            for (c in 0..7) {
-                val p = board[r][c]
-                if (p != null && p.color == activeColor && p.type == pieceType) {
-                    val fileChar = ('a' + c).toString()
-                    val rankChar = (8 - r).toString()
-                    val matchesHint = hint.all { h -> h.toString() == fileChar || h.toString() == rankChar }
-                    if (matchesHint && (toR to toC) in generatePieceTargets(r, c, p)) {
-                        val movedPiece = if (promoType != null) ChessPiece(promoType, p.color) else p
-                        board[toR][toC] = movedPiece
-                        board[r][c] = null
-                        if (activeColor == PieceColor.BLACK) fullMoveNumber++
-                        activeColor = if (activeColor == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
-                        return true
-                    }
-                }
-            }
-        }
-        return false
+    private fun buildUci(fromR: Int, fromC: Int, toR: Int, toC: Int, piece: ChessPiece, promo: PieceType): String {
+        val base = "${'a' + fromC}${8 - fromR}${'a' + toC}${8 - toR}"
+        return if (piece.type == PieceType.PAWN && (toR == 0 || toR == 7)) {
+            base + promo.symbol.lowercaseChar()
+        } else base
     }
+
+    private fun generateSan(
+        fromR: Int, fromC: Int, toR: Int, toC: Int,
+        piece: ChessPiece, isCapture: Boolean, promo: PieceType
+    ): String {
+        if (piece.type == PieceType.KING && abs(toC - fromC) == 2) {
+            return if (toC == 6) "O-O" else "O-O-O"
+        }
+        val sb = StringBuilder()
+        if (piece.type != PieceType.PAWN) sb.append(piece.type.symbol)
+        if (isCapture) {
+            if (piece.type == PieceType.PAWN) sb.append('a' + fromC)
+            sb.append('x')
+        }
+        sb.append('a' + toC)
+        sb.append(8 - toR)
+        if (piece.type == PieceType.PAWN && (toR == 0 || toR == 7)) {
+            sb.append('=').append(promo.symbol)
+        }
+        // Check / mate suffix added after the move is applied by caller if desired
+        return sb.toString()
+    }
+
+    // ---------- FEN / load ----------
 
     fun toFen(): String {
         val sb = StringBuilder()
@@ -309,7 +577,14 @@ class ChessBoardController(
             if (r < 7) sb.append('/')
         }
         val turnChar = if (activeColor == PieceColor.WHITE) 'w' else 'b'
-        sb.append(" $turnChar - - 0 $fullMoveNumber")
+        val castling = buildString {
+            if (whiteCanCastleKingside) append('K')
+            if (whiteCanCastleQueenside) append('Q')
+            if (blackCanCastleKingside) append('k')
+            if (blackCanCastleQueenside) append('q')
+            if (isEmpty()) append('-')
+        }
+        sb.append(" $turnChar $castling - $halfMoveClock $fullMoveNumber")
         return sb.toString()
     }
 
@@ -338,8 +613,88 @@ class ChessBoardController(
             }
         }
         activeColor = if (parts.getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
+        val castling = parts.getOrNull(2) ?: "-"
+        whiteCanCastleKingside = 'K' in castling
+        whiteCanCastleQueenside = 'Q' in castling
+        blackCanCastleKingside = 'k' in castling
+        blackCanCastleQueenside = 'q' in castling
+        halfMoveClock = parts.getOrNull(4)?.toIntOrNull() ?: 0
         fullMoveNumber = parts.getOrNull(5)?.toIntOrNull() ?: 1
+        isCheckmate = false
+        isStalemate = false
+        gameOverReason = null
+        updateCheckStatus()
     }
 
     fun copyState(): String = toFen()
+
+    // Backward-compatible aliases used by older UI code
+    fun getPseudoLegalTargets(fromR: Int, fromC: Int): List<Pair<Int, Int>> = getLegalTargets(fromR, fromC)
+
+    fun applyUciMove(uci: String): Boolean {
+        if (uci.length < 4) return false
+        val fromC = uci[0] - 'a'
+        val fromR = 8 - (uci[1] - '0')
+        val toC = uci[2] - 'a'
+        val toR = 8 - (uci[3] - '0')
+        if (fromR !in 0..7 || fromC !in 0..7 || toR !in 0..7 || toC !in 0..7) return false
+        val promo = if (uci.length >= 5) {
+            when (uci[4].lowercaseChar()) {
+                'q' -> PieceType.QUEEN
+                'r' -> PieceType.ROOK
+                'b' -> PieceType.BISHOP
+                'n' -> PieceType.KNIGHT
+                else -> PieceType.QUEEN
+            }
+        } else PieceType.QUEEN
+        return makeMove(fromR, fromC, toR, toC, promo) != null
+    }
+
+    fun applySanMove(san: String): Boolean {
+        val clean = san.replace("+", "").replace("#", "").trim()
+        if (clean == "O-O" || clean == "0-0") {
+            val row = if (activeColor == PieceColor.WHITE) 7 else 0
+            return makeMove(row, 4, row, 6) != null
+        }
+        if (clean == "O-O-O" || clean == "0-0-0") {
+            val row = if (activeColor == PieceColor.WHITE) 7 else 0
+            return makeMove(row, 4, row, 2) != null
+        }
+
+        val promoMatch = Regex("=([QRNB])$").find(clean)
+        val promoType = promoMatch?.groupValues?.get(1)?.let { sym ->
+            PieceType.entries.find { it.symbol.toString() == sym }
+        } ?: PieceType.QUEEN
+        val withoutPromo = promoMatch?.let { clean.substring(0, it.range.first) } ?: clean
+
+        val sqMatch = Regex("([a-h])([1-8])$").find(withoutPromo) ?: return false
+        val toC = sqMatch.groupValues[1][0] - 'a'
+        val toR = 8 - sqMatch.groupValues[2][0].digitToInt()
+        val prefix = withoutPromo.substring(0, sqMatch.range.first).replace("x", "")
+
+        val pieceType = when {
+            prefix.isEmpty() || prefix.first().isLowerCase() -> PieceType.PAWN
+            else -> PieceType.entries.find { it.symbol == prefix.first() } ?: PieceType.PAWN
+        }
+        val hint = if (pieceType == PieceType.PAWN) {
+            prefix.filter { it in 'a'..'h' || it in '1'..'8' }
+        } else {
+            prefix.drop(1)
+        }
+
+        for (r in 0..7) {
+            for (c in 0..7) {
+                val p = board[r][c]
+                if (p != null && p.color == activeColor && p.type == pieceType) {
+                    val fileChar = ('a' + c).toString()
+                    val rankChar = (8 - r).toString()
+                    val matchesHint = hint.all { h -> h.toString() == fileChar || h.toString() == rankChar }
+                    if (matchesHint && (toR to toC) in getLegalTargets(r, c)) {
+                        return makeMove(r, c, toR, toC, promoType) != null
+                    }
+                }
+            }
+        }
+        return false
+    }
 }
