@@ -1,6 +1,5 @@
 package com.pixelpop25.n64speedchess.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -32,16 +31,22 @@ val LightTextSecondary = Color(0xFF6B5B4B)
 val LightSuccess = Color(0xFF4A7C3F)
 val LightDanger = Color(0xFFA04030)
 
-// ---------- Shared board (classic wood) ----------
-val BoardLightSquare = Color(0xFFE8D0A9) // maple
-val BoardDarkSquare = Color(0xFFB58863)  // walnut
+// ---------- Alexandria Staunton board & piece palette ----------
+val BoardLightSquare = Color(0xFFEDD6B0) // warm maple / boxwood
+val BoardDarkSquare = Color(0xFFB58863)  // classic walnut
 val BoardLastMove = Color(0x99C4A35A)
 val BoardSelected = Color(0xAA8B7355)
 val BoardLegalDot = Color(0x66000000)
 val BoardCheckGlow = Color(0xCCB85C38)
 val BoardCapture = Color(0x99B85C38)
 
-// NAG colors (work on both themes)
+// High-contrast Alexandria piece fill & border colors
+val AlexandriaWhiteFill = Color(0xFFFFFFFF)
+val AlexandriaWhiteStroke = Color(0xFF1A1410)
+val AlexandriaBlackFill = Color(0xFF1E1813)
+val AlexandriaBlackStroke = Color(0xFFF5EBDC)
+
+// NAG colors
 val BrilliantCyan = Color(0xFF1BADA6)
 val GreatBlue = Color(0xFF5C8BB0)
 val BestGreen = Color(0xFF96BC4B)
@@ -149,7 +154,6 @@ fun N64SpeedchessTheme(
     }
 }
 
-// Legacy aliases so existing code compiles while we migrate
 val MidnightBg get() = DarkBg
 val DeepSlateSurface get() = DarkSurface
 val GlassCardBg get() = DarkCard

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,13 +21,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pixelpop25.n64speedchess.chess.*
 import com.pixelpop25.n64speedchess.ui.theme.*
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.tanh
 
 @Composable
@@ -165,6 +172,54 @@ fun InsightBanner(
 }
 
 @Composable
+fun AlexandriaPieceGlyph(
+    piece: ChessPiece,
+    modifier: Modifier = Modifier
+) {
+    // High-contrast Alexandria Staunton rendering: crisp outline + bright ivory/ebony core
+    val solid = piece.solidGlyph()
+    val outline = piece.unicodeSymbol()
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (piece.color == PieceColor.WHITE) {
+            // Subtle drop shadow + dark outline around solid bright ivory piece
+            Text(
+                text = solid,
+                fontSize = 33.sp,
+                color = AlexandriaWhiteStroke.copy(alpha = 0.45f),
+                modifier = Modifier.offset(x = 1.dp, y = 1.5.dp)
+            )
+            Text(
+                text = solid,
+                fontSize = 32.sp,
+                color = AlexandriaWhiteFill
+            )
+            Text(
+                text = outline,
+                fontSize = 32.sp,
+                color = AlexandriaWhiteStroke
+            )
+        } else {
+            Text(
+                text = solid,
+                fontSize = 33.sp,
+                color = AlexandriaBlackStroke.copy(alpha = 0.35f),
+                modifier = Modifier.offset(x = 0.5.dp, y = 1.dp)
+            )
+            Text(
+                text = solid,
+                fontSize = 32.sp,
+                color = AlexandriaBlackFill
+            )
+            Text(
+                text = outline,
+                fontSize = 32.sp,
+                color = AlexandriaBlackStroke.copy(alpha = 0.55f)
+            )
+        }
+    }
+}
+
+@Composable
 fun ChessBoardView(
     controller: ChessBoardController,
     selectedSquare: Pair<Int, Int>?,
@@ -173,8 +228,10 @@ fun ChessBoardView(
     lastMoveFrom: Pair<Int, Int>? = null,
     lastMoveTo: Pair<Int, Int>? = null,
     flipped: Boolean = false,
+    isBranching: Boolean = false,
     arrowFrom: Pair<Int, Int>? = null,
     arrowTo: Pair<Int, Int>? = null,
+    extraArrows: List<Pair<Pair<Int, Int>, Pair<Int, Int>>> = emptyList(),
     onSquareClick: (Int, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -186,82 +243,170 @@ fun ChessBoardView(
     fun mapRow(r: Int) = if (flipped) 7 - r else r
     fun mapCol(c: Int) = if (flipped) 7 - c else c
 
-    Column(
+    Box(
         modifier = modifier
             .aspectRatio(1f)
             .shadow(10.dp, RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
-            .border(2.dp, colors.accentSoft.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .border(
+                width = if (isBranching) 2.5.dp else 2.dp,
+                color = if (isBranching) Color.White else colors.accentSoft.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(12.dp)
+            )
     ) {
-        for (displayR in 0..7) {
-            Row(modifier = Modifier.weight(1f)) {
-                for (displayC in 0..7) {
-                    val r = mapRow(displayR)
-                    val c = mapCol(displayC)
-                    val isLight = (r + c) % 2 == 0
-                    val isSelected = selectedSquare == (r to c)
-                    val isTarget = (r to c) in legalTargets
-                    val isLastFrom = lastMoveFrom == (r to c)
-                    val isLastTo = lastMoveTo == (r to c)
-                    val isCheckSquare = kingInCheck == (r to c)
-                    val piece = controller.board[r][c]
-                    val isCaptureTarget = isTarget && piece != null
-                    val isArrowEnd = arrowTo == (r to c)
-                    val isArrowStart = arrowFrom == (r to c)
+        Column(modifier = Modifier.fillMaxSize()) {
+            for (displayR in 0..7) {
+                Row(modifier = Modifier.weight(1f)) {
+                    for (displayC in 0..7) {
+                        val r = mapRow(displayR)
+                        val c = mapCol(displayC)
+                        val isLight = (r + c) % 2 == 0
+                        val isSelected = selectedSquare == (r to c)
+                        val isTarget = (r to c) in legalTargets
+                        val isLastFrom = lastMoveFrom == (r to c)
+                        val isLastTo = lastMoveTo == (r to c)
+                        val isCheckSquare = kingInCheck == (r to c)
+                        val piece = controller.board[r][c]
+                        val isCaptureTarget = isTarget && piece != null
+                        val isArrowEnd = arrowTo == (r to c)
+                        val isArrowStart = arrowFrom == (r to c)
 
-                    val bgColor = when {
-                        isCheckSquare -> BoardCheckGlow
-                        isSelected -> BoardSelected
-                        isArrowEnd || isArrowStart -> colors.accent.copy(alpha = 0.35f)
-                        isLastFrom || isLastTo -> BoardLastMove
-                        isLight -> BoardLightSquare
-                        else -> BoardDarkSquare
-                    }
+                        val bgColor = when {
+                            isCheckSquare -> BoardCheckGlow
+                            isSelected -> BoardSelected
+                            isArrowEnd || isArrowStart -> colors.accent.copy(alpha = 0.35f)
+                            isLastFrom || isLastTo -> BoardLastMove
+                            isLight -> BoardLightSquare
+                            else -> BoardDarkSquare
+                        }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .background(bgColor)
-                            .clickable(enabled = !controller.isCheckmate && !controller.isStalemate) {
-                                onSquareClick(r, c)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isTarget && piece == null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(BoardLegalDot)
-                            )
-                        }
-                        if (isCaptureTarget) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .border(3.dp, BoardCapture, RoundedCornerShape(2.dp))
-                            )
-                        }
-                        if (piece != null) {
-                            Text(
-                                text = piece.unicodeSymbol(),
-                                fontSize = 32.sp,
-                                color = if (piece.color == PieceColor.WHITE)
-                                    Color(0xFFFFF8F0) else Color(0xFF1A1410)
-                            )
-                        }
-                        if (controller.isCheckmate && piece?.type == PieceType.KING &&
-                            piece.color == controller.activeColor
+                        val coordColor = if (isLight) BoardDarkSquare else BoardLightSquare
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(bgColor)
+                                .clickable(enabled = !controller.isCheckmate && !controller.isStalemate) {
+                                    onSquareClick(r, c)
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "✝",
-                                fontSize = 14.sp,
-                                color = BoardCheckGlow,
-                                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
-                            )
+                            // Rank label on left edge
+                            if (displayC == 0) {
+                                Text(
+                                    text = "${8 - r}",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = coordColor,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(start = 2.dp, top = 1.dp)
+                                )
+                            }
+                            // File label on bottom edge
+                            if (displayR == 7) {
+                                Text(
+                                    text = "${'a' + c}",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = coordColor,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 2.dp, bottom = 1.dp)
+                                )
+                            }
+
+                            if (isTarget && piece == null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(BoardLegalDot)
+                                )
+                            }
+                            if (isCaptureTarget) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .border(3.dp, BoardCapture, RoundedCornerShape(2.dp))
+                                )
+                            }
+                            if (piece != null) {
+                                AlexandriaPieceGlyph(piece = piece)
+                            }
+                            if (controller.isCheckmate && piece?.type == PieceType.KING &&
+                                piece.color == controller.activeColor
+                            ) {
+                                Text(
+                                    text = "✝",
+                                    fontSize = 14.sp,
+                                    color = BoardCheckGlow,
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                                )
+                            }
                         }
                     }
+                }
+            }
+        }
+
+        // Translucent white veil when exploring variations in Branch mode
+        if (isBranching) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = 0.24f))
+            )
+        }
+
+        // Multi-arrow overlay for Eval 5-move preview & hints
+        val allArrows = buildList {
+            if (arrowFrom != null && arrowTo != null) add(arrowFrom to arrowTo)
+            addAll(extraArrows)
+        }
+        if (allArrows.isNotEmpty()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cellW = size.width / 8f
+                val cellH = size.height / 8f
+                allArrows.forEachIndexed { idx, (fromSq, toSq) ->
+                    val dispFromR = if (flipped) 7 - fromSq.first else fromSq.first
+                    val dispFromC = if (flipped) 7 - fromSq.second else fromSq.second
+                    val dispToR = if (flipped) 7 - toSq.first else toSq.first
+                    val dispToC = if (flipped) 7 - toSq.second else toSq.second
+
+                    val start = Offset((dispFromC + 0.5f) * cellW, (dispFromR + 0.5f) * cellH)
+                    val end = Offset((dispToC + 0.5f) * cellW, (dispToR + 0.5f) * cellH)
+                    val alpha = (0.85f - idx * 0.12f).coerceIn(0.35f, 0.85f)
+                    val arrowColor = if (idx % 2 == 0) Color(0xFF2E7D32).copy(alpha = alpha)
+                    else Color(0xFF1565C0).copy(alpha = alpha)
+
+                    drawLine(
+                        color = arrowColor,
+                        start = start,
+                        end = end,
+                        strokeWidth = cellW * 0.14f,
+                        cap = StrokeCap.Round
+                    )
+
+                    val angle = atan2((end.y - start.y).toDouble(), (end.x - start.x).toDouble())
+                    val headLen = cellW * 0.32f
+                    val spread = Math.toRadians(28.0)
+                    val p1 = Offset(
+                        (end.x - headLen * cos(angle - spread)).toFloat(),
+                        (end.y - headLen * sin(angle - spread)).toFloat()
+                    )
+                    val p2 = Offset(
+                        (end.x - headLen * cos(angle + spread)).toFloat(),
+                        (end.y - headLen * sin(angle + spread)).toFloat()
+                    )
+                    val head = Path().apply {
+                        moveTo(end.x, end.y)
+                        lineTo(p1.x, p1.y)
+                        lineTo(p2.x, p2.y)
+                        close()
+                    }
+                    drawPath(head, color = arrowColor)
                 }
             }
         }
