@@ -24,16 +24,14 @@ data class OpeningProgress(
     val xpEarned: Int = 0
 )
 
-/** Persistent FEN evaluation cache – avoids repeat network/UCI hits for known positions. */
 @Entity(tableName = "analyzed_positions")
 data class AnalyzedPositionEntity(
     @PrimaryKey val fen: String,
     val bestMove: String = "",
     val scoreCp: Int = 0,
     val mateIn: Int? = null,
-    val pvLine: String = "",          // space-separated UCI moves
+    val pvLine: String = "",
     val depth: Int = 0,
-    val sourceLabel: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -57,15 +55,11 @@ interface ChessDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOpening(opening: OpeningProgress)
 
-    // ---- FEN cache ----
     @Query("SELECT * FROM analyzed_positions WHERE fen = :fen LIMIT 1")
-    suspend fun getCachedPosition(fen: String): AnalyzedPositionEntity?
+    suspend fun getAnalyzed(fen: String): AnalyzedPositionEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAnalyzedPosition(pos: AnalyzedPositionEntity)
-
-    @Query("DELETE FROM analyzed_positions WHERE updatedAt < :cutoff")
-    suspend fun pruneOldPositions(cutoff: Long)
+    suspend fun upsertAnalyzed(pos: AnalyzedPositionEntity)
 }
 
 @Database(
@@ -77,8 +71,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun chessDao(): ChessDao
 
     companion object {
-        @Volatile
-        private var INSTANCE: AppDatabase? = null
+        @Volatile private var INSTANCE: AppDatabase? = null
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -86,9 +79,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "n64_speedchess_db"
-                )
-                    .fallbackToDestructiveMigration()
-                    .build()
+                ).fallbackToDestructiveMigration().build()
                 INSTANCE = instance
                 instance
             }

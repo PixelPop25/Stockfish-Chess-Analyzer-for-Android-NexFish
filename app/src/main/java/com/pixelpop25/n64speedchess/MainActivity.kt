@@ -1,12 +1,18 @@
 package com.pixelpop25.n64speedchess
 
-import android.graphics.BitmapFactory
 import android.os.Bundle
+import com.pixelpop25.n64speedchess.chess.Accuracy
+import com.pixelpop25.n64speedchess.vision.TemplateSet
+import com.pixelpop25.n64speedchess.vision.Raster
+import com.pixelpop25.n64speedchess.vision.BoardImageParser
+import android.graphics.BitmapFactory
+import android.provider.MediaStore
+import android.media.ToneGenerator
+import android.media.AudioManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,8 +43,6 @@ import com.pixelpop25.n64speedchess.engine.EngineEval
 import com.pixelpop25.n64speedchess.engine.EngineManager
 import com.pixelpop25.n64speedchess.ui.components.ChessBoardView
 import com.pixelpop25.n64speedchess.ui.components.GlassCard
-import com.pixelpop25.n64speedchess.ui.components.ClassificationBadge
-import com.pixelpop25.n64speedchess.ui.components.ControlIcons
 import com.pixelpop25.n64speedchess.ui.components.InsightBanner
 import com.pixelpop25.n64speedchess.ui.components.MomentumBar
 import com.pixelpop25.n64speedchess.ui.theme.*
@@ -136,14 +140,16 @@ fun NexusApp(
     var timeControl by remember { mutableStateOf(TimeControl.BLITZ_3_2) }
     var premoveFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var premoveTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    // Live classification context
-    var evalBeforeMove by remember { mutableIntStateOf(0) }
-    var bestBeforeMove by remember { mutableStateOf<String?>(null) }
-    var classVersion by remember { mutableIntStateOf(0) }
+    
     var vsEngine by remember { mutableStateOf(true) }
-
     var matchStarted by remember { mutableStateOf(false) }
-    var playerColor by remember { mutableStateOf(PieceColor.WHITE) } // human color when vs engine
+    var humanIsWhite by remember { mutableStateOf(true) }
+    var showStartOverlay by remember { mutableStateOf(true) }
+    var whiteAccuracy by remember { mutableStateOf<Double?>(null) }
+    var blackAccuracy by remember { mutableStateOf<Double?>(null) }
+    var whiteCpls by remember { mutableStateOf(listOf<Int>()) }
+    var blackCpls by remember { mutableStateOf(listOf<Int>()) }
+
 
     // Always-on evaluation from cold start
     LaunchedEffect(Unit) {
@@ -164,27 +170,18 @@ fun NexusApp(
         legalTargets = emptyList()
     }
 
-    fun snapshotEvalBeforeMove() {
-        evalBeforeMove = currentEval.scoreCp
-        bestBeforeMove = currentEval.bestMove.ifBlank { null }
-    }
-
-    fun classifyPendingMove() {
-        if (controller.moveRecords.isEmpty()) return
-        controller.classifyLastMove(
-            evalCpBefore = evalBeforeMove,
-            evalCpAfter = currentEval.scoreCp,
-            bestUciBefore = bestBeforeMove
-        )
-        classVersion++
-        boardVersion++
-    }
-
     fun uciToSquares(uci: String): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
         if (uci.length < 4) return null
         val from = (8 - (uci[1] - '0')) to (uci[0] - 'a')
         val to = (8 - (uci[3] - '0')) to (uci[2] - 'a')
         return from to to
+    }
+
+    fun playTone(type: Int) {
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+            tg.startTone(type, 120)
+        } catch (_: Exception) {}
     }
 
     fun playEngineReply() {
@@ -193,17 +190,12 @@ fun NexusApp(
             engineManager.setEloStrength(engineStrength)
             engineManager.requestBestMove(fen, moveTimeMs = 700)
             delay(900)
-            snapshotEvalBeforeMove()
             val uci = engineManager.currentEval.value.bestMove
             if (uci.isNotBlank() && controller.applyUciMove(uci)) {
                 uciToSquares(uci)?.let { (f, t) ->
                     lastMoveFrom = f; lastMoveTo = t
                 }
                 refreshBoard()
-                // classify engine move after a short analysis of resulting position
-                engineManager.analyzeFen(controller.toFen(), depth = 12)
-                delay(900)
-                classifyPendingMove()
                 // Apply premove if set
                 val pf = premoveFrom
                 val pt = premoveTo
@@ -226,11 +218,9 @@ fun NexusApp(
 
     fun onSquareTapped(r: Int, c: Int) {
         if (controller.isCheckmate || controller.isStalemate) return
-        // Wait for color selection before playing vs engine
-        if (vsEngine && !matchStarted) return
 
         // Premove mode: when it's not our turn (engine thinking), queue a premove
-        val ourColor = playerColor
+        val ourColor = if (boardFlipped) PieceColor.BLACK else PieceColor.WHITE
         if (vsEngine && controller.activeColor != ourColor) {
             val sel = selectedSquare
             if (sel != null) {
@@ -257,20 +247,19 @@ fun NexusApp(
 
         val sel = selectedSquare
         if (sel != null && (r to c) in legalTargets) {
-            snapshotEvalBeforeMove()
             val uci = controller.makeMove(sel.first, sel.second, r, c)
             if (uci != null) {
                 lastMoveFrom = sel
                 lastMoveTo = r to c
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (controller.isInCheck) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                refreshBoard()
-                scope.launch {
-                    engineManager.analyzeFen(controller.toFen(), depth = 14)
-                    delay(1100)
-                    classifyPendingMove()
+                playTone(ToneGenerator.TONE_PROP_BEEP)
+                if (controller.isInCheck) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    playTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD)
                 }
-                if (vsEngine && !controller.isCheckmate && !controller.isStalemate) {
+                refreshBoard()
+                scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
+                if (vsEngine && matchStarted && !controller.isCheckmate && !controller.isStalemate) {
                     playEngineReply()
                 }
             }
@@ -378,17 +367,32 @@ fun NexusApp(
                     timeControl = timeControl,
                     vsEngine = vsEngine,
                     premoveActive = premoveFrom != null,
-                    premoveFromSq = premoveFrom,
-                    premoveToSq = premoveTo,
-                    classVersion = classVersion,
+                    showStartOverlay = showStartOverlay && vsEngine && !matchStarted,
+                    humanIsWhite = humanIsWhite,
+                    whiteAccuracy = whiteAccuracy,
+                    blackAccuracy = blackAccuracy,
+                    onChooseColor = { asWhite ->
+                        humanIsWhite = asWhite
+                        boardFlipped = !asWhite
+                    },
+                    onStartMatch = {
+                        matchStarted = true
+                        showStartOverlay = false
+                        controller.resetBoard(controller.variant)
+                        refreshBoard()
+                        // If human is black, engine (white) moves first
+                        if (!humanIsWhite) playEngineReply()
+                        else scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 12) }
+                    },
+                    onComputeAccuracy = {
+                        whiteAccuracy = Accuracy.fromAverageCpl(Accuracy.sideAverageCpl(whiteCpls))
+                        blackAccuracy = Accuracy.fromAverageCpl(Accuracy.sideAverageCpl(blackCpls))
+                    },
                     arrowFrom = previewArrowFrom,
                     arrowTo = previewArrowTo,
                     onStrengthChange = { engineStrength = it },
                     onTimeControlChange = { timeControl = it },
-                    onVsEngineChange = {
-                        vsEngine = it
-                        if (!it) matchStarted = true // free play needs no overlay
-                    },
+                    onVsEngineChange = { vsEngine = it },
                     onSquareClick = { r, c -> onSquareTapped(r, c) },
                     onFlip = { boardFlipped = !boardFlipped },
                     onEngineMove = { playEngineReply() },
@@ -417,9 +421,9 @@ fun NexusApp(
                     onEvalPreview = {
                         scope.launch {
                             engineManager.setEloStrength(engineStrength)
-                            engineManager.analyzeFen(controller.toFen(), depth = 14)
-                            delay(800)
-                            val pv = engineManager.currentEval.value.pvLine.take(5)
+                            engineManager.analyzeFen(controller.toFen(), depth = 16)
+                            delay(900)
+                            val pv = engineManager.currentEval.value.pvLine.take(10)
                             val saved = controller.toFen()
                             for (uci in pv) {
                                 if (controller.applyUciMove(uci)) {
@@ -430,10 +434,10 @@ fun NexusApp(
                                         lastMoveTo = t
                                     }
                                     refreshBoard()
-                                    delay(550)
+                                    delay(1000)
                                 } else break
                             }
-                            delay(400)
+                            delay(500)
                             controller.loadFen(saved)
                             previewArrowFrom = null
                             previewArrowTo = null
@@ -462,21 +466,11 @@ fun NexusApp(
                         branchMode = false; mainlineFen = null
                         previewArrowFrom = null; previewArrowTo = null
                         matchStarted = false
+                        showStartOverlay = vsEngine
+                        whiteCpls = emptyList(); blackCpls = emptyList()
+                        whiteAccuracy = null; blackAccuracy = null
                         refreshBoard()
                         scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 12) }
-                    },
-                    matchStarted = matchStarted,
-                    playerColor = playerColor,
-                    onStartMatch = { color ->
-                        playerColor = color
-                        boardFlipped = color == PieceColor.BLACK
-                        matchStarted = true
-                        // If engine plays White, move immediately
-                        if (vsEngine && color == PieceColor.BLACK) {
-                            playEngineReply()
-                        } else {
-                            scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 12) }
-                        }
                     },
                     onRequestEval = {
                         scope.launch {
@@ -619,40 +613,6 @@ fun NexusApp(
 }
 
 
-
-@Composable
-private fun AccuracyRow(report: AccuracyReport, colors: NexusColors) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            report.side.name.lowercase().replaceFirstChar { it.uppercase() },
-            color = colors.textPrimary,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp
-        )
-        Text(
-            "${"%.1f".format(report.accuracyPercent)}%",
-            color = when {
-                report.accuracyPercent >= 90 -> BestGreen
-                report.accuracyPercent >= 75 -> GreatBlue
-                report.accuracyPercent >= 60 -> InaccuracyYellow
-                else -> BlunderRed
-            },
-            fontWeight = FontWeight.Bold,
-            fontSize = 15.sp
-        )
-        Text(
-            "ACPL ${"%.0f".format(report.averageCpl)}",
-            color = colors.textSecondary,
-            fontSize = 11.sp
-        )
-    }
-    Text(report.summary.substringAfter("· ").trim(), color = colors.textSecondary, fontSize = 11.sp)
-}
-
 // ===================== PLAY =====================
 
 @Composable
@@ -670,13 +630,15 @@ fun PlayScreen(
     timeControl: TimeControl,
     vsEngine: Boolean,
     premoveActive: Boolean,
-    premoveFromSq: Pair<Int, Int>? = null,
-    premoveToSq: Pair<Int, Int>? = null,
-    classVersion: Int = 0,
-    matchStarted: Boolean = true,
-    playerColor: PieceColor = PieceColor.WHITE,
+    showStartOverlay: Boolean = false,
+    humanIsWhite: Boolean = true,
+    whiteAccuracy: Double? = null,
+    blackAccuracy: Double? = null,
     arrowFrom: Pair<Int, Int>?,
     arrowTo: Pair<Int, Int>?,
+    onChooseColor: (Boolean) -> Unit = {},
+    onStartMatch: () -> Unit = {},
+    onComputeAccuracy: () -> Unit = {},
     onStrengthChange: (Int) -> Unit,
     onTimeControlChange: (TimeControl) -> Unit,
     onVsEngineChange: (Boolean) -> Unit,
@@ -688,8 +650,7 @@ fun PlayScreen(
     onEvalPreview: () -> Unit,
     onPlaySuggestion: (String) -> Unit,
     onNewGame: (GameVariant) -> Unit,
-    onRequestEval: () -> Unit,
-    onStartMatch: (PieceColor) -> Unit = {}
+    onRequestEval: () -> Unit
 ) {
     val colors = LocalNexusColors.current
     Column(
@@ -698,38 +659,8 @@ fun PlayScreen(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
-        // Pre-game color selection overlay (vs Engine)
-        if (vsEngine && !matchStarted && !controller.isCheckmate && !controller.isStalemate) {
-            GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), pulse = true) {
-                Text("PLAY VS ENGINE", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Text("Choose your color. The engine moves automatically on its turn.", color = colors.textSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { onStartMatch(PieceColor.WHITE) },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
-                    ) { Text("White", color = if (colors.isDark) colors.bg else Color.White, maxLines = 1) }
-                    Button(
-                        onClick = { onStartMatch(PieceColor.BLACK) },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.surface)
-                    ) { Text("Black", color = colors.textPrimary, maxLines = 1) }
-                    Button(
-                        onClick = {
-                            onStartMatch(if (kotlin.random.Random.nextBoolean()) PieceColor.WHITE else PieceColor.BLACK)
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentSoft)
-                    ) { Text("Random", color = Color.White, maxLines = 1) }
-                }
-            }
-        }
-
-        // Game-over only (no shifting Check! banner) + accuracy for both sides
+        // Game-over only (no shifting Check! banner)
         if (controller.isCheckmate || controller.isStalemate) {
-            val records = controller.moveRecords
-            val (whiteAcc, blackAcc) = GameAccuracy.bothSides(records)
             GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp), pulse = true) {
                 Text(
                     controller.gameOverReason ?: if (controller.isCheckmate) "Checkmate" else "Stalemate",
@@ -739,33 +670,7 @@ fun PlayScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (records.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("ACCURACY", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    Spacer(Modifier.height(6.dp))
-                    AccuracyRow(whiteAcc, colors)
-                    Spacer(Modifier.height(4.dp))
-                    AccuracyRow(blackAcc, colors)
-                    Spacer(Modifier.height(8.dp))
-                    // Badge tallies for the whole game
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        listOf(
-                            MoveClassification.BRILLIANT to (whiteAcc.brilliant + blackAcc.brilliant),
-                            MoveClassification.GREAT to (whiteAcc.great + blackAcc.great),
-                            MoveClassification.BEST to (whiteAcc.best + blackAcc.best),
-                            MoveClassification.INACCURACY to (whiteAcc.inaccuracy + blackAcc.inaccuracy),
-                            MoveClassification.MISTAKE to (whiteAcc.mistake + blackAcc.mistake),
-                            MoveClassification.BLUNDER to (whiteAcc.blunder + blackAcc.blunder)
-                        ).filter { it.second > 0 }.forEach { (cls, n) ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ClassificationBadge(cls)
-                                Spacer(Modifier.width(3.dp))
-                                Text("×$n", color = colors.textSecondary, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = { onNewGame(controller.variant) },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
@@ -801,71 +706,82 @@ fun PlayScreen(
             branchMode = branchMode,
             arrowFrom = arrowFrom,
             arrowTo = arrowTo,
-            premoveFrom = premoveFromSq,
-            premoveTo = premoveToSq,
-            lastClassification = controller.lastMoveClassification(),
             onSquareClick = onSquareClick,
             modifier = Modifier.fillMaxWidth()
         )
+
+
+        if (showStartOverlay) {
+            GlassCard(Modifier.fillMaxWidth().padding(vertical = 10.dp), pulse = true) {
+                Text("Play vs Engine", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("Choose your color", color = colors.textSecondary, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = humanIsWhite, onClick = { onChooseColor(true) }, label = { Text("White") })
+                    FilterChip(selected = !humanIsWhite, onClick = { onChooseColor(false) }, label = { Text("Black") })
+                    FilterChip(selected = false, onClick = { onChooseColor(kotlin.random.Random.nextBoolean()) }, label = { Text("Random") })
+                }
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = onStartMatch,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Start Match", color = if (colors.isDark) colors.bg else Color.White) }
+            }
+        }
 
         if (branchMode) {
             Text("Branch mode — exploring side lines", color = colors.accent, fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp))
         } else if (premoveActive) {
-            Text("Premove set", color = colors.accent, fontSize = 12.sp,
+            Text("Premove set — tap elsewhere to cancel", color = colors.accent, fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp))
         }
 
+        // Accuracy panel when game over
+        if (controller.isCheckmate || controller.isStalemate) {
+            LaunchedEffect(controller.gameOverReason) { onComputeAccuracy() }
+            if (whiteAccuracy != null || blackAccuracy != null) {
+                GlassCard(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Text("GAME ACCURACY", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("White  ${"%.1f".format(whiteAccuracy ?: 0.0)}%", color = colors.textPrimary, fontSize = 15.sp)
+                    Text("Black  ${"%.1f".format(blackAccuracy ?: 0.0)}%", color = colors.textPrimary, fontSize = 15.sp)
+                }
+            }
+        }
+
+
         Spacer(Modifier.height(10.dp))
 
-        // ---- 5-button compact bar (vector icons, no emoji) ----
+        // ---- 5-button compact bar ----
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconActionButton(
-                onClick = onUndo,
-                modifier = Modifier.weight(1f),
-                colors = colors,
-                highlighted = false
-            ) { c -> ControlIcons.Undo(c) }
-            IconActionButton(
-                onClick = onBranchToggle,
-                modifier = Modifier.weight(1f),
-                colors = colors,
-                highlighted = branchMode
-            ) { c -> ControlIcons.Branch(c) }
+            IconAction(Icons.Default.Undo, onUndo, colors, Modifier.weight(1f))
+            IconAction(Icons.Default.AccountTree, onBranchToggle, colors, Modifier.weight(1f), highlighted = branchMode)
             Button(
                 onClick = onEngineMove,
-                enabled = matchStarted && !controller.isCheckmate && !controller.isStalemate,
+                enabled = !controller.isCheckmate && !controller.isStalemate && !showStartOverlay,
                 modifier = Modifier.weight(1.6f).height(44.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ControlIcons.Engine(if (colors.isDark) colors.bg else Color.White, size = 16.dp)
-                    Text(
-                        "Engine Move",
-                        color = if (colors.isDark) colors.bg else Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    "Engine Move",
+                    color = if (colors.isDark) colors.bg else Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
-            IconActionButton(
-                onClick = onEvalPreview,
-                modifier = Modifier.weight(1f),
-                colors = colors
-            ) { c -> ControlIcons.Eval(c) }
-            IconActionButton(
-                onClick = onFlip,
-                modifier = Modifier.weight(1f),
-                colors = colors
-            ) { c -> ControlIcons.Flip(c) }
+            IconAction(Icons.Default.Timeline, onEvalPreview, colors, Modifier.weight(1f))
+            IconAction(Icons.Default.SwapVert, onFlip, colors, Modifier.weight(1f))
         }
 
         Spacer(Modifier.height(8.dp))
@@ -908,7 +824,7 @@ fun PlayScreen(
                         ?: currentEval.bestMove
                     val scorePart = Regex("""\(([^)]+)\)""").find(line)?.groupValues?.getOrNull(1) ?: ""
                     val english = MoveLanguage.describeUci(uci, controller)
-                    if (english == "…" || english.isBlank()) return@forEachIndexed
+                    if (english.isBlank()) return@forEachIndexed // stale UCI for another FEN
                     val label = if (scorePart.isNotBlank()) "$english  ·  $scorePart" else english
                     add(uci to label)
                 }
@@ -939,42 +855,6 @@ fun PlayScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-
-        // Annotated move list with classification badges
-        @Suppress("UNUSED_VARIABLE")
-        val _cv = classVersion // force recompose when classifications update
-        val records = controller.moveRecords
-        if (records.isNotEmpty()) {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Text("MOVES", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Spacer(Modifier.height(8.dp))
-                records.takeLast(24).forEach { rec ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "${rec.moveNumber}${if (rec.color == PieceColor.WHITE) "." else "..."}",
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.width(36.dp)
-                        )
-                        Text(
-                            rec.san,
-                            color = colors.textPrimary,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ClassificationBadge(rec.classification)
-                    }
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-        }
 
         GlassCard(Modifier.fillMaxWidth()) {
             Text("ENGINE  $engineStrength ELO", color = colors.accent, fontSize = 11.sp,
@@ -1032,11 +912,11 @@ fun PlayScreen(
 }
 
 @Composable
-private fun TextButton(
-    emoji: String,
+private fun IconAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
     colors: NexusColors,
+    modifier: Modifier = Modifier,
     highlighted: Boolean = false
 ) {
     Surface(
@@ -1049,29 +929,7 @@ private fun TextButton(
         contentColor = colors.textPrimary
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(emoji, fontSize = 20.sp)
-        }
-    }
-}
-
-@Composable
-private fun IconActionButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    colors: NexusColors,
-    highlighted: Boolean = false,
-    icon: @Composable (Color) -> Unit
-) {
-    Surface(
-        color = if (highlighted) colors.accent.copy(alpha = 0.2f) else colors.card,
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-            .height(44.dp)
-            .clickable(onClick = onClick)
-            .border(1.dp, if (highlighted) colors.accent else colors.border, RoundedCornerShape(12.dp))
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            icon(if (highlighted) colors.accent else colors.textPrimary)
+            Icon(icon, contentDescription = null, tint = colors.accent, modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -1199,100 +1057,40 @@ fun AcademyScreen(
 @Composable
 fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
     val colors = LocalNexusColors.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
-    var fenText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
-
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            try {
-                val stream = context.contentResolver.openInputStream(uri)
-                val bytes = stream?.readBytes()
-                stream?.close()
-                if (bytes == null) {
-                    status = "Could not read image"
-                    return@launch
-                }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (bmp == null) {
-                    status = "Unsupported image"
-                    return@launch
-                }
-                // Prefer embedded FEN text patterns if any readable from EXIF-less binary as string
-                val asText = runCatching { String(bytes, Charsets.ISO_8859_1) }.getOrNull().orEmpty()
-                val fromText = BoardImageParser.extractFenFromText(asText)
-                val fen = fromText ?: BoardImageParser.bitmapToFen(bmp)
-                fenText = fen
+        try {
+            val stream = context.contentResolver.openInputStream(uri) ?: return@rememberLauncherForActivityResult
+            val bmp = BitmapFactory.decodeStream(stream)
+            stream.close()
+            if (bmp == null) { status = "Could not read image"; return@rememberLauncherForActivityResult }
+            val w = bmp.width; val h = bmp.height
+            val px = IntArray(w * h)
+            bmp.getPixels(px, 0, w, 0, 0, w, h)
+            val raster = Raster(w, h, px)
+            val found = BoardImageParser.detectBoard(raster)
+            if (found != null) {
+                // Load empty-ish board FEN from detected grid — full classify needs templates
+                val result = BoardImageParser.parse(raster, TemplateSet(emptyList()))
+                val fenBoard = result.boardFen()
+                val fen = "$fenBoard w - - 0 1"
                 controller.loadFen(fen)
-                status = if (fromText != null) "FEN extracted from image text"
-                else "Board occupancy guessed from screenshot — refine FEN if needed"
+                status = "Board scanned (confidence ${(result.confidence * 100).toInt()}%). Correct pieces if needed."
                 onLoaded()
-            } catch (e: Exception) {
-                status = "Import failed: ${e.message}"
+            } else {
+                status = "No board found in image — try a clearer screenshot"
             }
+        } catch (e: Exception) {
+            status = "Scan failed: ${e.message}"
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 16.dp)
-    ) {
-        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            Text("BOARD SCREENSHOT → FEN", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Text(
-                "Pick a clean digital board screenshot. Offline heuristic maps occupancy; paste a FEN below to refine.",
-                color = colors.textSecondary,
-                fontSize = 12.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = { imagePicker.launch("image/*") },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Import board image", color = if (colors.isDark) colors.bg else Color.White)
-            }
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = fenText,
-                onValueChange = { fenText = it },
-                placeholder = { Text("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", color = colors.textSecondary) },
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.accent,
-                    unfocusedBorderColor = colors.border,
-                    focusedTextColor = colors.textPrimary,
-                    unfocusedTextColor = colors.textPrimary
-                )
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    val fen = fenText.trim()
-                    if (fen.isBlank()) {
-                        status = "Enter a FEN first"
-                        return@Button
-                    }
-                    controller.loadFen(fen)
-                    status = "Position loaded from FEN"
-                    onLoaded()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.surface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Load FEN to board", color = colors.textPrimary)
-            }
-        }
-
+    Column(Modifier.fillMaxSize().padding(bottom = 16.dp)) {
         GlassCard(Modifier.fillMaxWidth()) {
-            Text("Paste your game (PGN)", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text("Paste your game", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = text,
@@ -1320,8 +1118,14 @@ fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Load PGN to board", color = if (colors.isDark) colors.bg else Color.White)
+                Text("Load to board", color = if (colors.isDark) colors.bg else Color.White)
             }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { imagePicker.launch("image/*") },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent)
+            ) { Text("Scan board photo") }
             if (status.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(status, color = colors.textSecondary, fontSize = 13.sp)

@@ -83,7 +83,22 @@ class EngineManager(private val context: Context) {
 
     private var currentEloTarget: Int = 1500
     private var onlineJob: Job? = null
-    @Volatile private var lastRequestedFen: String = ""
+    /** Bumped on every new search so late network responses cannot overwrite a newer board. */
+    private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private volatile var expectedFen: String = ""
+
+    private val memoryCache = object : LinkedHashMap<String, EngineEval>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, EngineEval>?): Boolean = size > 48
+    }
+
+    fun cachedEval(fen: String): EngineEval? = synchronized(memoryCache) { memoryCache[fen] }
+
+    private fun publishEval(fen: String, gen: Int, eval: EngineEval) {
+        if (gen != searchGeneration.get()) return
+        if (expectedFen.isNotBlank() && fen != expectedFen) return
+        _currentEval.value = eval
+        synchronized(memoryCache) { memoryCache[fen] = eval }
+    }
 
     private val engineDir: File
         get() = File(context.filesDir, "uci_engine").apply { if (!exists()) mkdirs() }
@@ -421,8 +436,14 @@ class EngineManager(private val context: Context) {
 
     fun analyzeFen(fen: String, depth: Int = 12) {
         multipvBuffer.clear()
-        lastRequestedFen = fen
-        onlineJob?.cancel()  // kill any in-flight online response for a previous FEN
+        expectedFen = fen
+        val gen = searchGeneration.incrementAndGet()
+        cachedEval(fen)?.let { cached ->
+            if (cached.depth >= depth - 2) {
+                publishEval(fen, gen, cached)
+                return
+            }
+        }
         if (isOfflineProcessRunning()) {
             sendCommand("stop")
             sendCommand("setoption name MultiPV value 5")
@@ -430,13 +451,13 @@ class EngineManager(private val context: Context) {
             sendCommand("go depth ${depth.coerceIn(6, 22)}")
             return
         }
-        queryOnlineStockfish(fen, depth.coerceIn(4, 15))
+        queryOnlineStockfish(fen, depth.coerceIn(4, 15), gen)
     }
 
     fun requestBestMove(fen: String, moveTimeMs: Int = 800) {
         multipvBuffer.clear()
-        lastRequestedFen = fen
-        onlineJob?.cancel()
+        expectedFen = fen
+        val gen = searchGeneration.incrementAndGet()
         if (isOfflineProcessRunning()) {
             sendCommand("stop")
             sendCommand("setoption name MultiPV value 3")
@@ -450,16 +471,13 @@ class EngineManager(private val context: Context) {
             currentEloTarget < 1900 -> 10
             else -> 13
         }
-        queryOnlineStockfish(fen, targetDepth)
+        queryOnlineStockfish(fen, targetDepth, gen)
     }
 
-    private fun queryOnlineStockfish(fen: String, depth: Int) {
+    private fun queryOnlineStockfish(fen: String, depth: Int, gen: Int = searchGeneration.get()) {
         onlineJob?.cancel()
-        val requestFen = fen
-        lastRequestedFen = fen
         onlineJob = scope.launch {
             try {
-                // If a newer analyzeFen arrived, this job will be cancelled; also re-check FEN before publish.
                 val encodedFen = URLEncoder.encode(fen, "UTF-8")
                 val urlStr = "https://stockfish.online/api/s/v2.php?fen=$encodedFen&depth=$depth"
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -484,12 +502,13 @@ class EngineManager(private val context: Context) {
                         val reportedDepth = json.optInt("depth", depth)
 
                         _isEngineReady.value = true
+                        if (gen != searchGeneration.get()) return@launch
                         val pv = if (continuation.isNotEmpty()) continuation else listOfNotNull(bestMove.ifEmpty { null })
                         val scoreLabel = when {
                             mateVal != null -> "M${kotlin.math.abs(mateVal)}"
                             else -> String.format("%+.2f", scoreCp / 100.0)
                         }
-                        _currentEval.value = EngineEval(
+                        publishEval(fen, gen, EngineEval(
                             depth = reportedDepth,
                             scoreCp = scoreCp,
                             mateIn = mateVal,
@@ -501,7 +520,7 @@ class EngineManager(private val context: Context) {
                             else emptyList(),
                             insight = EngineEval.buildInsight(scoreCp, mateVal, bestMove),
                             sourceLabel = "Online Stockfish"
-                        )
+                        ))
                         conn.disconnect()
                         return@launch
                     }
@@ -539,13 +558,14 @@ class EngineManager(private val context: Context) {
                         }
                     }
                     _isEngineReady.value = true
+                    if (gen != searchGeneration.get()) return@launch
                     val finalPv = if (pv.isNotEmpty()) pv else listOfNotNull(move.ifEmpty { null })
                     val scoreLabel = when {
                         mate != null -> "M${kotlin.math.abs(mate)}"
                         else -> String.format("%+.2f", cp / 100.0)
                     }
                     val d = json.optInt("depth", depth)
-                    _currentEval.value = EngineEval(
+                    publishEval(fen, gen, EngineEval(
                         depth = d,
                         scoreCp = cp,
                         mateIn = mate,
@@ -557,7 +577,7 @@ class EngineManager(private val context: Context) {
                         else emptyList(),
                         insight = EngineEval.buildInsight(cp, mate, move),
                         sourceLabel = "Online Chess-API"
-                    )
+                    ))
                 }
                 conn.disconnect()
             } catch (_: Exception) { }

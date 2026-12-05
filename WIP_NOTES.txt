@@ -1,0 +1,8 @@
+WORK IN PROGRESS - THIS ZIP WILL NOT BUILD YET.
+Done and tested (JVM): chess/ChessModels.kt, chess/ChessBoardController.kt, chess/SimpleEngine.kt
+  - perft-verified rules (castling, en passant, promotion choice, draws)
+  - real rules for Atomic, Nuclear Bishops, Anti-Chess, Three-Check, King of the Hill, Racing Kings, Horde, Bloodlust
+  - built-in offline engine
+NOT done yet: MainActivity.kt, GlassComponents.kt, EngineManager.kt, MoveLanguage.kt, PgnParser.kt, PuzzleBank.kt
+  still use the OLD API, so the app won't compile until I finish the UI/engine rewrite.
+Pending: piece PNGs, engine cache/Room, game review + accuracy, image importer, sounds.

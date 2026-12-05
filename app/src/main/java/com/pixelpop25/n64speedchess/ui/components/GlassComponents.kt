@@ -7,6 +7,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import com.pixelpop25.n64speedchess.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -169,10 +172,40 @@ fun InsightBanner(
     }
 }
 
-/** Classification / badge helper – board pieces use StauntonPieceView. */
+/** Alexandria-style piece: white gets dark outline via stacked text for contrast on light squares. */
 @Composable
 private fun PieceGlyph(piece: ChessPiece, fontSize: androidx.compose.ui.unit.TextUnit = 30.sp) {
-    StauntonPieceView(piece = piece, modifier = Modifier.fillMaxSize().padding(2.dp))
+    val symbol = piece.unicodeSymbol()
+    if (piece.color == PieceColor.WHITE) {
+        // Dark outline layers + bright fill
+        Box(contentAlignment = Alignment.Center) {
+            val outlineStyle = TextStyle(
+                fontSize = fontSize,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF1A1208),
+                shadow = Shadow(Color(0xFF1A1208), Offset(0f, 0f), 4f)
+            )
+            Text(symbol, style = outlineStyle)
+            Text(
+                symbol,
+                style = TextStyle(
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFFFFF8F0)
+                )
+            )
+        }
+    } else {
+        Text(
+            symbol,
+            style = TextStyle(
+                fontSize = fontSize,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF14100C),
+                shadow = Shadow(Color(0x66000000), Offset(1f, 1f), 2f)
+            )
+        )
+    }
 }
 
 @Composable
@@ -185,11 +218,10 @@ fun ChessBoardView(
     lastMoveTo: Pair<Int, Int>? = null,
     flipped: Boolean = false,
     branchMode: Boolean = false,
-    arrowFrom: Pair<Int, Int>? = null,
-    arrowTo: Pair<Int, Int>? = null,
     premoveFrom: Pair<Int, Int>? = null,
     premoveTo: Pair<Int, Int>? = null,
-    lastClassification: MoveClassification? = null,
+    arrowFrom: Pair<Int, Int>? = null,
+    arrowTo: Pair<Int, Int>? = null,
     onSquareClick: (Int, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -245,10 +277,10 @@ fun ChessBoardView(
                                     val isCaptureTarget = isTarget && piece != null
                                     val isArrowEnd = arrowTo == (r to c)
                                     val isArrowStart = arrowFrom == (r to c)
-
                                     val isPremove = premoveFrom == (r to c) || premoveTo == (r to c)
+
                                     val bgColor = when {
-                                        isCheckSquare -> BoardCheckGlow
+                                        isCheckSquare -> Color(0xFFDC2626).copy(alpha = 0.85f)
                                         isPremove -> Color(0x88EF4444)
                                         isSelected -> BoardSelected
                                         isArrowEnd || isArrowStart -> colors.accent.copy(alpha = 0.4f)
@@ -283,13 +315,7 @@ fun ChessBoardView(
                                             )
                                         }
                                         if (piece != null) {
-                                            StauntonPieceView(piece = piece, modifier = Modifier.fillMaxSize().padding(2.dp))
-                                        }
-                                        if (isLastTo && lastClassification != null) {
-                                            ClassificationBadge(
-                                                classification = lastClassification,
-                                                modifier = Modifier.align(Alignment.TopEnd).padding(1.dp)
-                                            )
+                                            Image(painter = painterResource(id = pieceDrawable(piece)), contentDescription = null, modifier = Modifier.fillMaxSize(0.88f))
                                         }
                                         // Coordinate labels on rim squares
                                         if (displayC == 0) {
@@ -340,36 +366,16 @@ fun ChessBoardView(
     }
 }
 
-/** Move quality badge – Unicode NAG glyphs only (not used for board pieces). */
-@Composable
-fun ClassificationBadge(
-    classification: MoveClassification,
-    modifier: Modifier = Modifier
-) {
-    val bg = when (classification) {
-        MoveClassification.BRILLIANT -> BrilliantCyan
-        MoveClassification.GREAT -> GreatBlue
-        MoveClassification.BEST, MoveClassification.BOOK -> BestGreen
-        MoveClassification.INACCURACY -> InaccuracyYellow
-        MoveClassification.MISTAKE -> MistakeOrange
-        MoveClassification.BLUNDER -> BlunderRed
-    }
-    val fg = when (classification) {
-        MoveClassification.INACCURACY, MoveClassification.MISTAKE -> Color(0xFF1A1208)
-        else -> Color.White
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .padding(horizontal = 5.dp, vertical = 1.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = classification.badge,
-            color = fg,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
-        )
+
+private fun pieceDrawable(piece: ChessPiece): Int {
+    val white = piece.color == PieceColor.WHITE
+    return when (piece.type) {
+        PieceType.KING -> if (white) R.drawable.piece_wk else R.drawable.piece_bk
+        PieceType.QUEEN -> if (white) R.drawable.piece_wq else R.drawable.piece_bq
+        PieceType.ROOK -> if (white) R.drawable.piece_wr else R.drawable.piece_br
+        PieceType.BISHOP -> if (white) R.drawable.piece_wb else R.drawable.piece_bb
+        PieceType.KNIGHT -> if (white) R.drawable.piece_wn else R.drawable.piece_bn
+        PieceType.PAWN -> if (white) R.drawable.piece_wp else R.drawable.piece_bp
     }
 }
+

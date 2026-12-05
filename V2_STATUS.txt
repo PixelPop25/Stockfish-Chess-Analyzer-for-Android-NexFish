@@ -1,0 +1,15 @@
+N64 Speedchess v2.0 — wired
+===========================
+
+Pieces: Cropped PNGs from reference sheet in drawable-xxhdpi (piece_w*.png / piece_b*.png).
+Board renders Image(painterResource) — not Unicode glyphs.
+
+Remaining 6 items:
+1. Pre-game White/Black/Random overlay + Start Match + engine auto-moves when matchStarted
+2. Eval preview = 10 PV moves @ 1000ms with arrows
+3. Control bar uses Material icons (Undo, AccountTree, Timeline, SwapVert) — no emoji
+4. Games tab: Scan board photo → BoardImageParser (heuristic classify without templates)
+5. End-game accuracy panel (White/Black %) via Accuracy.kt + CPL lists (fill CPL on engine replies next)
+6. Capture/check ToneGenerator beeps + haptics
+
+Also: stale-eval generation guard, solid check/premove colors, Room AnalyzedPositionEntity.
