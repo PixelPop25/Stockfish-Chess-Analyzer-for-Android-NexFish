@@ -476,14 +476,15 @@ class EngineManager(private val context: Context) {
 
     private fun queryOnlineStockfish(fen: String, depth: Int, gen: Int = searchGeneration.get()) {
         onlineJob?.cancel()
+        // Keep previous eval visible until a fresh one arrives (avoids blank flicker)
         onlineJob = scope.launch {
             try {
                 val encodedFen = URLEncoder.encode(fen, "UTF-8")
                 val urlStr = "https://stockfish.online/api/s/v2.php?fen=$encodedFen&depth=$depth"
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 6000
-                    readTimeout = 8000
+                    connectTimeout = 12000
+                    readTimeout = 15000
                     setRequestProperty("User-Agent", "N64Speedchess-Android/1.1")
                 }
 
@@ -534,8 +535,8 @@ class EngineManager(private val context: Context) {
                 val conn = (postUrl.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
-                    connectTimeout = 6000
-                    readTimeout = 8000
+                    connectTimeout = 12000
+                    readTimeout = 15000
                     setRequestProperty("Content-Type", "application/json")
                 }
                 val payload = JSONObject().apply {

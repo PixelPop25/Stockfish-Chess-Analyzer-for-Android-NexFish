@@ -315,7 +315,7 @@ fun ChessBoardView(
                                             )
                                         }
                                         if (piece != null) {
-                                            Image(painter = painterResource(id = pieceDrawable(piece)), contentDescription = null, modifier = Modifier.fillMaxSize(0.88f))
+                                            Image(painter = painterResource(id = pieceDrawable(piece)), contentDescription = null, modifier = Modifier.fillMaxSize(0.94f))
                                         }
                                         // Coordinate labels on rim squares
                                         if (displayC == 0) {

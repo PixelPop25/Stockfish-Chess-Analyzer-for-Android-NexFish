@@ -660,33 +660,9 @@ fun PlayScreen(
             .padding(bottom = 24.dp)
     ) {
         // Game-over only (no shifting Check! banner)
-        if (controller.isCheckmate || controller.isStalemate) {
-            GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp), pulse = true) {
-                Text(
-                    controller.gameOverReason ?: if (controller.isCheckmate) "Checkmate" else "Stalemate",
-                    color = colors.danger,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { onNewGame(controller.variant) },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("New Game", color = if (colors.isDark) colors.bg else Color.White) }
-            }
-        }
+        // No shifting banners above the board. Post-game uses a Dialog overlay.
+        // Mate insight is folded into the eval bar label (M3 etc.), not a separate header.
 
-        // Insight (mate etc.) — does not replace eval bar
-        if (currentEval.insight.isNotBlank() && currentEval.mateIn != null) {
-            InsightBanner(
-                text = currentEval.insight,
-                isMate = true,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-        }
 
         // ALWAYS-ON eval bar (even at 0.0)
         MomentumBar(
@@ -709,6 +685,12 @@ fun PlayScreen(
             onSquareClick = onSquareClick,
             modifier = Modifier.fillMaxWidth()
         )
+
+        val openingName = OpeningBook.identify(controller.moveHistorySan)
+        if (openingName != null) {
+            Text(openingName, color = colors.textSecondary, fontSize = 13.sp,
+                modifier = Modifier.padding(top = 6.dp))
+        }
 
 
         if (showStartOverlay) {
@@ -739,18 +721,6 @@ fun PlayScreen(
                 modifier = Modifier.padding(top = 4.dp))
         }
 
-        // Accuracy panel when game over
-        if (controller.isCheckmate || controller.isStalemate) {
-            LaunchedEffect(controller.gameOverReason) { onComputeAccuracy() }
-            if (whiteAccuracy != null || blackAccuracy != null) {
-                GlassCard(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Text("GAME ACCURACY", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    Text("White  ${"%.1f".format(whiteAccuracy ?: 0.0)}%", color = colors.textPrimary, fontSize = 15.sp)
-                    Text("Black  ${"%.1f".format(blackAccuracy ?: 0.0)}%", color = colors.textPrimary, fontSize = 15.sp)
-                }
-            }
-        }
 
 
         Spacer(Modifier.height(10.dp))
@@ -880,6 +850,37 @@ fun PlayScreen(
         }
 
         Spacer(Modifier.height(14.dp))
+
+    // Post-game overlay — does not push the board
+    if (controller.isCheckmate || controller.isStalemate) {
+        LaunchedEffect(controller.gameOverReason) { onComputeAccuracy() }
+        AlertDialog(
+            onDismissRequest = { },
+            confirmButton = {
+                Button(
+                    onClick = { onNewGame(controller.variant) },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                ) { Text("New Game", color = if (colors.isDark) colors.bg else Color.White) }
+            },
+            title = {
+                Text(
+                    controller.gameOverReason ?: if (controller.isCheckmate) "Checkmate" else "Stalemate",
+                    color = colors.danger,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column {
+                    Text("Accuracy", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text("White  ${"%.1f".format(whiteAccuracy ?: 0.0)}%", color = colors.textPrimary)
+                    Text("Black  ${"%.1f".format(blackAccuracy ?: 0.0)}%", color = colors.textPrimary)
+                }
+            },
+            containerColor = colors.card
+        )
+    }
+
         Text("GAME MODES", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
             letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 8.dp))
 
