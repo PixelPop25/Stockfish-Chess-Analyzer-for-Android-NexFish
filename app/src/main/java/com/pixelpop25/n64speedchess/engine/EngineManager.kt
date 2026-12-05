@@ -85,7 +85,7 @@ class EngineManager(private val context: Context) {
     private var onlineJob: Job? = null
     /** Bumped on every new search so late network responses cannot overwrite a newer board. */
     private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
-    private volatile var expectedFen: String = ""
+    @Volatile private var expectedFen: String = ""
 
     private val memoryCache = object : LinkedHashMap<String, EngineEval>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, EngineEval>?): Boolean = size > 48

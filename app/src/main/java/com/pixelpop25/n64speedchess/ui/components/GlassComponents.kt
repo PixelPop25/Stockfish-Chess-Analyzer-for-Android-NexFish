@@ -175,38 +175,9 @@ fun InsightBanner(
 /** Alexandria-style piece: white gets dark outline via stacked text for contrast on light squares. */
 @Composable
 private fun PieceGlyph(piece: ChessPiece, fontSize: androidx.compose.ui.unit.TextUnit = 30.sp) {
-    val symbol = piece.unicodeSymbol()
-    if (piece.color == PieceColor.WHITE) {
-        // Dark outline layers + bright fill
-        Box(contentAlignment = Alignment.Center) {
-            val outlineStyle = TextStyle(
-                fontSize = fontSize,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF1A1208),
-                shadow = Shadow(Color(0xFF1A1208), Offset(0f, 0f), 4f)
-            )
-            Text(symbol, style = outlineStyle)
-            Text(
-                symbol,
-                style = TextStyle(
-                    fontSize = fontSize,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFFFFF8F0)
-                )
-            )
-        }
-    } else {
-        Text(
-            symbol,
-            style = TextStyle(
-                fontSize = fontSize,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF14100C),
-                shadow = Shadow(Color(0x66000000), Offset(1f, 1f), 2f)
-            )
-        )
-    }
+    Text(piece.unicodeSymbol(), fontSize = fontSize, color = if (piece.color == PieceColor.WHITE) Color.White else Color.Black)
 }
+
 
 @Composable
 fun ChessBoardView(

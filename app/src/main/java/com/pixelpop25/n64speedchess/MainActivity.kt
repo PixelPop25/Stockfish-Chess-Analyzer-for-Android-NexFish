@@ -138,8 +138,6 @@ fun NexusApp(
     var previewArrowFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var previewArrowTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var timeControl by remember { mutableStateOf(TimeControl.BLITZ_3_2) }
-    var premoveFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var premoveTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     
     var vsEngine by remember { mutableStateOf(true) }
     var matchStarted by remember { mutableStateOf(false) }
@@ -196,21 +194,6 @@ fun NexusApp(
                     lastMoveFrom = f; lastMoveTo = t
                 }
                 refreshBoard()
-                // Apply premove if set
-                val pf = premoveFrom
-                val pt = premoveTo
-                if (pf != null && pt != null && !controller.isCheckmate && !controller.isStalemate) {
-                    val applied = controller.makeMove(pf.first, pf.second, pt.first, pt.second)
-                    if (applied != null) {
-                        lastMoveFrom = pf; lastMoveTo = pt
-                        premoveFrom = null; premoveTo = null
-                        refreshBoard()
-                        playEngineReply()
-                        return@launch
-                    } else {
-                        premoveFrom = null; premoveTo = null
-                    }
-                }
                 engineManager.analyzeFen(controller.toFen(), depth = 14)
             }
         }
@@ -218,31 +201,10 @@ fun NexusApp(
 
     fun onSquareTapped(r: Int, c: Int) {
         if (controller.isCheckmate || controller.isStalemate) return
-
-        // Premove mode: when it's not our turn (engine thinking), queue a premove
-        val ourColor = if (boardFlipped) PieceColor.BLACK else PieceColor.WHITE
-        if (vsEngine && controller.activeColor != ourColor) {
-            val sel = selectedSquare
-            if (sel != null) {
-                premoveFrom = sel
-                premoveTo = r to c
-                selectedSquare = null
-                legalTargets = emptyList()
-                boardVersion++
-                return
-            } else {
-                val piece = controller.board[r][c]
-                if (piece != null && piece.color == ourColor) {
-                    selectedSquare = r to c
-                    // show pseudo targets for premove preview
-                    legalTargets = controller.getLegalTargets(r, c).ifEmpty {
-                        // allow selecting even if not active color for premove
-                        emptyList()
-                    }
-                    boardVersion++
-                }
-                return
-            }
+        // Ignore taps while engine is to move in a started match
+        if (vsEngine && matchStarted) {
+            val ourColor = if (humanIsWhite) PieceColor.WHITE else PieceColor.BLACK
+            if (controller.activeColor != ourColor) return
         }
 
         val sel = selectedSquare
@@ -257,25 +219,33 @@ fun NexusApp(
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     playTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD)
                 }
+                selectedSquare = null
+                legalTargets = emptyList()
                 refreshBoard()
                 scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
                 if (vsEngine && matchStarted && !controller.isCheckmate && !controller.isStalemate) {
                     playEngineReply()
                 }
-            }
-        } else {
-            val piece = controller.board[r][c]
-            if (piece != null && piece.color == controller.activeColor) {
-                selectedSquare = r to c
-                legalTargets = controller.getLegalTargets(r, c)
-                boardVersion++
             } else {
                 selectedSquare = null
                 legalTargets = emptyList()
                 boardVersion++
             }
+            return
+        }
+
+        val piece = controller.board[r][c]
+        if (piece != null && piece.color == controller.activeColor) {
+            selectedSquare = r to c
+            legalTargets = controller.getLegalTargets(r, c)
+            boardVersion++
+        } else {
+            selectedSquare = null
+            legalTargets = emptyList()
+            boardVersion++
         }
     }
+
 
     Scaffold(
         containerColor = colors.bg,
@@ -366,7 +336,6 @@ fun NexusApp(
                     branchMode = branchMode,
                     timeControl = timeControl,
                     vsEngine = vsEngine,
-                    premoveActive = premoveFrom != null,
                     showStartOverlay = showStartOverlay && vsEngine && !matchStarted,
                     humanIsWhite = humanIsWhite,
                     whiteAccuracy = whiteAccuracy,
@@ -399,7 +368,6 @@ fun NexusApp(
                     onUndo = {
                         if (controller.undoMove()) {
                             lastMoveFrom = null; lastMoveTo = null
-                            premoveFrom = null; premoveTo = null
                             previewArrowFrom = null; previewArrowTo = null
                             refreshBoard()
                             scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
@@ -462,7 +430,6 @@ fun NexusApp(
                     onNewGame = { v ->
                         controller.resetBoard(v)
                         lastMoveFrom = null; lastMoveTo = null
-                        premoveFrom = null; premoveTo = null
                         branchMode = false; mainlineFen = null
                         previewArrowFrom = null; previewArrowTo = null
                         matchStarted = false
@@ -629,7 +596,6 @@ fun PlayScreen(
     branchMode: Boolean,
     timeControl: TimeControl,
     vsEngine: Boolean,
-    premoveActive: Boolean,
     showStartOverlay: Boolean = false,
     humanIsWhite: Boolean = true,
     whiteAccuracy: Double? = null,
@@ -716,10 +682,7 @@ fun PlayScreen(
         if (branchMode) {
             Text("Branch mode — exploring side lines", color = colors.accent, fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp))
-        } else if (premoveActive) {
-            Text("Premove set — tap elsewhere to cancel", color = colors.accent, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp))
-        }
+
 
 
 
@@ -910,6 +873,7 @@ fun PlayScreen(
             }
         }
     }
+}
 }
 
 @Composable
