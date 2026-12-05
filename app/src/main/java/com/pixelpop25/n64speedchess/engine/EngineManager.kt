@@ -96,6 +96,13 @@ class EngineManager(private val context: Context) {
     private fun publishEval(fen: String, gen: Int, eval: EngineEval) {
         if (gen != searchGeneration.get()) return
         if (expectedFen.isNotBlank() && fen != expectedFen) return
+        val prev = _currentEval.value
+        // Avoid UI thrash: ignore shallower/equal-depth spam for the same best move
+        if (prev.bestMove == eval.bestMove &&
+            prev.scoreCp == eval.scoreCp &&
+            prev.mateIn == eval.mateIn &&
+            eval.depth < prev.depth
+        ) return
         _currentEval.value = eval
         synchronized(memoryCache) { memoryCache[fen] = eval }
     }

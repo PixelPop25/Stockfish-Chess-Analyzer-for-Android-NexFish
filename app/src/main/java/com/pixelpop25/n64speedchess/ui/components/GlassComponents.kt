@@ -286,13 +286,13 @@ fun ChessBoardView(
                                             )
                                         }
                                         if (piece != null) {
-                                            Image(painter = painterResource(id = pieceDrawable(piece)), contentDescription = null, modifier = Modifier.fillMaxSize(0.94f))
+                                            Image(painter = painterResource(id = pieceDrawable(piece)), contentDescription = null, modifier = Modifier.fillMaxSize(0.98f))
                                         }
                                         // Coordinate labels on rim squares
                                         if (displayC == 0) {
                                             Text(
                                                 ranks[displayR],
-                                                fontSize = 9.sp,
+                                                fontSize = 8.sp,
                                                 color = if (isLight) Color(0xFF5C4033) else Color(0xFFE8D0A9),
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.align(Alignment.TopStart).padding(2.dp)
@@ -301,7 +301,7 @@ fun ChessBoardView(
                                         if (displayR == 7) {
                                             Text(
                                                 files[displayC],
-                                                fontSize = 9.sp,
+                                                fontSize = 8.sp,
                                                 color = if (isLight) Color(0xFF5C4033) else Color(0xFFE8D0A9),
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)

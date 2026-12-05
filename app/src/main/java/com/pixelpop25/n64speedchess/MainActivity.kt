@@ -637,45 +637,63 @@ fun PlayScreen(
             modifier = Modifier.padding(bottom = 10.dp)
         )
 
-        ChessBoardView(
-            controller = controller,
-            selectedSquare = selectedSquare,
-            legalTargets = legalTargets,
-            boardVersion = boardVersion,
-            lastMoveFrom = lastMoveFrom,
-            lastMoveTo = lastMoveTo,
-            flipped = boardFlipped,
-            branchMode = branchMode,
-            arrowFrom = arrowFrom,
-            arrowTo = arrowTo,
-            onSquareClick = onSquareClick,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        val openingName = OpeningBook.identify(controller.moveHistorySan)
-        if (openingName != null) {
-            Text(openingName, color = colors.textSecondary, fontSize = 13.sp,
-                modifier = Modifier.padding(top = 6.dp))
-        }
-
-
-        if (showStartOverlay) {
-            GlassCard(Modifier.fillMaxWidth().padding(vertical = 10.dp), pulse = true) {
-                Text("Play vs Engine", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Spacer(Modifier.height(8.dp))
-                Text("Choose your color", color = colors.textSecondary, fontSize = 13.sp)
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = humanIsWhite, onClick = { onChooseColor(true) }, label = { Text("White") })
-                    FilterChip(selected = !humanIsWhite, onClick = { onChooseColor(false) }, label = { Text("Black") })
-                    FilterChip(selected = false, onClick = { onChooseColor(kotlin.random.Random.nextBoolean()) }, label = { Text("Random") })
-                }
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = onStartMatch,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+        Box(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                ChessBoardView(
+                    controller = controller,
+                    selectedSquare = selectedSquare,
+                    legalTargets = legalTargets,
+                    boardVersion = boardVersion,
+                    lastMoveFrom = lastMoveFrom,
+                    lastMoveTo = lastMoveTo,
+                    flipped = boardFlipped,
+                    branchMode = branchMode,
+                    arrowFrom = arrowFrom,
+                    arrowTo = arrowTo,
+                    onSquareClick = onSquareClick,
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Start Match", color = if (colors.isDark) colors.bg else Color.White) }
+                )
+                val openingName = OpeningBook.identify(controller.moveHistorySan)
+                if (openingName != null) {
+                    Text(openingName, color = colors.textSecondary, fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+            if (showStartOverlay) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GlassCard(Modifier.fillMaxWidth(), pulse = true) {
+                        Text("PLAY VS ENGINE", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Choose your color. The engine moves automatically on its turn.", color = colors.textSecondary, fontSize = 13.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onChooseColor(true); onStartMatch() },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            ) { Text("White", color = if (colors.isDark) colors.bg else Color.White, maxLines = 1) }
+                            Button(
+                                onClick = { onChooseColor(false); onStartMatch() },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.surface),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            ) { Text("Black", color = colors.textPrimary, maxLines = 1) }
+                            Button(
+                                onClick = { onChooseColor(kotlin.random.Random.nextBoolean()); onStartMatch() },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.card),
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            ) { Text("Random", color = colors.textPrimary, maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
             }
         }
 
@@ -734,6 +752,8 @@ fun PlayScreen(
             Spacer(Modifier.height(8.dp))
 
             val suggestions: List<Pair<String, String>> = buildList {
+                // Freeze until search has a real depth (stops flicker)
+                if (currentEval.depth < 8 && currentEval.bestMove.isBlank()) return@buildList
                 // Prefer multipvLines; fall back to bestMove + pv
                 val raw = currentEval.multipvLines.ifEmpty {
                     buildList {
@@ -764,7 +784,7 @@ fun PlayScreen(
             }
 
             if (suggestions.isEmpty()) {
-                Text("Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
+                Text(if (currentEval.depth < 6) "Evaluating…" else "No move yet", color = colors.textSecondary, fontSize = 13.sp)
             } else {
                 suggestions.forEach { (uci, label) ->
                     Surface(
@@ -1072,13 +1092,27 @@ fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
-                    val game = PgnParser.parse(text)
-                    val ok = PgnParser.replay(controller, game)
-                    val white = game.headers["White"] ?: "?"
-                    val black = game.headers["Black"] ?: "?"
-                    status = if (ok > 0) "Loaded $ok moves · $white vs $black"
-                    else "Couldn't parse — check the moves"
-                    onLoaded()
+                    try {
+                        val trimmed = text.trim()
+                        if (trimmed.isEmpty()) {
+                            status = "Paste a game first"
+                            return@Button
+                        }
+                        val game = PgnParser.parse(trimmed)
+                        if (game.moves.isEmpty() && game.headers["FEN"].isNullOrBlank()) {
+                            status = "No moves found — paste PGN or a move list"
+                            return@Button
+                        }
+                        val ok = PgnParser.replay(controller, game)
+                        val white = game.headers["White"] ?: "?"
+                        val black = game.headers["Black"] ?: "?"
+                        status = if (ok > 0) "Loaded $ok moves · $white vs $black"
+                        else if (game.headers["FEN"] != null) "Position loaded from FEN"
+                        else "Couldn't apply moves — check the notation"
+                        onLoaded()
+                    } catch (e: Exception) {
+                        status = "Parse error: ${e.message ?: "unknown"}"
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 modifier = Modifier.fillMaxWidth()
