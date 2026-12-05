@@ -72,7 +72,7 @@ class ChessBoardController(
         _moveRecords.clear()
 
         when (variant) {
-            GameVariant.STANDARD, GameVariant.MANDATORY_CAPTURE, GameVariant.ATOMIC,
+            GameVariant.STANDARD, GameVariant.MANDATORY_CAPTURE, GameVariant.ATOMIC, GameVariant.NUCLEAR_BISHOPS,
             GameVariant.THREE_CHECK, GameVariant.KING_OF_THE_HILL, GameVariant.ANTICHESS,
             GameVariant.NO_CASTLING, GameVariant.BLITZ_START, GameVariant.FIANCHETTO_BOTH -> setupStandard()
             GameVariant.CHESS_960, GameVariant.CHESS_960_2, GameVariant.CHESS_960_3 -> setupChess960()
@@ -378,6 +378,74 @@ class ChessBoardController(
     }
 
     private fun updateCheckStatus() {
+        // Atomic / Nuclear: missing king = instant loss for that side
+        val whiteKing = findKing(PieceColor.WHITE)
+        val blackKing = findKing(PieceColor.BLACK)
+        if (variant == GameVariant.ATOMIC || variant == GameVariant.NUCLEAR_BISHOPS) {
+            when {
+                whiteKing == null && blackKing == null -> {
+                    isCheckmate = true; isStalemate = false
+                    gameOverReason = "Both kings exploded — draw"
+                    isInCheck = false
+                    return
+                }
+                whiteKing == null -> {
+                    isCheckmate = true; isStalemate = false
+                    gameOverReason = "White king exploded — Black wins"
+                    isInCheck = false
+                    return
+                }
+                blackKing == null -> {
+                    isCheckmate = true; isStalemate = false
+                    gameOverReason = "Black king exploded — White wins"
+                    isInCheck = false
+                    return
+                }
+            }
+        }
+
+        // Antichess: win by having zero pieces, or by being stalemated (no legal moves)
+        if (variant == GameVariant.ANTICHESS) {
+            val whiteCount = countPieces(PieceColor.WHITE)
+            val blackCount = countPieces(PieceColor.BLACK)
+            if (whiteCount == 0) {
+                isCheckmate = true; isStalemate = false; isInCheck = false
+                gameOverReason = "White lost all pieces — White wins (Antichess)"
+                return
+            }
+            if (blackCount == 0) {
+                isCheckmate = true; isStalemate = false; isInCheck = false
+                gameOverReason = "Black lost all pieces — Black wins (Antichess)"
+                return
+            }
+            isInCheck = false // checks do not matter in antichess
+            val hasLegal = hasAnyLegalMove()
+            if (!hasLegal) {
+                // Side to move cannot move → that side WINS in antichess
+                isCheckmate = true; isStalemate = false
+                gameOverReason = if (activeColor == PieceColor.WHITE)
+                    "White has no moves — White wins (Antichess)"
+                else
+                    "Black has no moves — Black wins (Antichess)"
+            } else {
+                isCheckmate = false; isStalemate = false; gameOverReason = null
+            }
+            return
+        }
+
+        // King of the Hill
+        if (variant == GameVariant.KING_OF_THE_HILL) {
+            val centers = setOf(3 to 3, 3 to 4, 4 to 3, 4 to 4)
+            if (whiteKing != null && (whiteKing.first to whiteKing.second) in centers) {
+                isCheckmate = true; gameOverReason = "White king reached the hill"
+                isInCheck = false; return
+            }
+            if (blackKing != null && (blackKing.first to blackKing.second) in centers) {
+                isCheckmate = true; gameOverReason = "Black king reached the hill"
+                isInCheck = false; return
+            }
+        }
+
         val kingPos = findKing(activeColor)
         isInCheck = if (kingPos != null) {
             isSquareAttacked(kingPos.first, kingPos.second, opposite(activeColor))
@@ -401,6 +469,45 @@ class ChessBoardController(
         }
     }
 
+    private fun countPieces(color: PieceColor): Int {
+        var n = 0
+        for (r in 0..7) for (c in 0..7) {
+            if (board[r][c]?.color == color) n++
+        }
+        return n
+    }
+
+    /**
+     * Atomic Chess explosion: destroy capturer on (tr,tc) and all adjacent non-pawn pieces.
+     * Captured square is the epicenter (already occupied by capturer before blast).
+     */
+    private fun applyAtomicExplosion(tr: Int, tc: Int, moverColor: PieceColor) {
+        // Remove capturer (sits on capture square)
+        board[tr][tc] = null
+        for (dr in -1..1) for (dc in -1..1) {
+            if (dr == 0 && dc == 0) continue
+            val nr = tr + dr
+            val nc = tc + dc
+            if (nr !in 0..7 || nc !in 0..7) continue
+            val p = board[nr][nc] ?: continue
+            // Pawns immune to blast (Lichess-style), kings & others die
+            if (p.type != PieceType.PAWN) {
+                board[nr][nc] = null
+            }
+        }
+    }
+
+    /** Nuclear Bishops: 3×3 blast including epicenter; everything dies (including pawns). */
+    private fun applyNuclearBishopExplosion(tr: Int, tc: Int) {
+        for (dr in -1..1) for (dc in -1..1) {
+            val nr = tr + dr
+            val nc = tc + dc
+            if (nr in 0..7 && nc in 0..7) {
+                board[nr][nc] = null
+            }
+        }
+    }
+
     private fun opposite(c: PieceColor) = if (c == PieceColor.WHITE) PieceColor.BLACK else PieceColor.WHITE
 
     // ---------- Legal moves ----------
@@ -417,8 +524,8 @@ class ChessBoardController(
             candidates.addAll(generateCastlingTargets(fromR, piece.color))
         }
 
-        // Mandatory capture filter
-        if (variant == GameVariant.MANDATORY_CAPTURE) {
+        // Mandatory capture filter (Bloodlust + Antichess)
+        if (variant == GameVariant.MANDATORY_CAPTURE || variant == GameVariant.ANTICHESS) {
             val anyCapture = anyCaptureAvailable(activeColor)
             if (anyCapture) {
                 return candidates.filter { (tr, tc) ->
@@ -427,21 +534,54 @@ class ChessBoardController(
             }
         }
 
+        // Atomic / Nuclear: still filter self-check (king adjacent to own explosion is handled post-move)
         return candidates.filter { (tr, tc) -> isMoveLegal(fromR, fromC, tr, tc) }
     }
 
     private fun isMoveLegal(fromR: Int, fromC: Int, toR: Int, toC: Int): Boolean {
         val moving = board[fromR][fromC] ?: return false
+        // Antichess: checks are irrelevant
+        if (variant == GameVariant.ANTICHESS) return true
+
         val captured = board[toR][toC]
 
-        // Make move temporarily
         board[toR][toC] = moving
         board[fromR][fromC] = null
+
+        // Atomic suicide filter: after simulated capture+blast, own king must survive
+        if ((variant == GameVariant.ATOMIC || variant == GameVariant.NUCLEAR_BISHOPS) && captured != null) {
+            // simulate blast on temp board state
+            val backup = Array(8) { r -> Array(8) { c -> board[r][c] } }
+            if (variant == GameVariant.ATOMIC) {
+                board[toR][toC] = null
+                for (dr in -1..1) for (dc in -1..1) {
+                    if (dr == 0 && dc == 0) continue
+                    val nr = toR + dr; val nc = toC + dc
+                    if (nr in 0..7 && nc in 0..7) {
+                        val p = board[nr][nc]
+                        if (p != null && p.type != PieceType.PAWN) board[nr][nc] = null
+                    }
+                }
+            } else if (variant == GameVariant.NUCLEAR_BISHOPS && moving.type == PieceType.BISHOP) {
+                for (dr in -1..1) for (dc in -1..1) {
+                    val nr = toR + dr; val nc = toC + dc
+                    if (nr in 0..7 && nc in 0..7) board[nr][nc] = null
+                }
+            }
+            val ownKingAlive = findKing(moving.color) != null
+            // restore
+            for (r in 0..7) for (c in 0..7) board[r][c] = backup[r][c]
+            board[fromR][fromC] = moving
+            board[toR][toC] = captured
+            if (!ownKingAlive) return false
+            // fall through to normal check test on non-blast state
+            board[toR][toC] = moving
+            board[fromR][fromC] = null
+        }
 
         val kingPos = findKing(moving.color)
         val safe = kingPos == null || !isSquareAttacked(kingPos.first, kingPos.second, opposite(moving.color))
 
-        // Undo
         board[fromR][fromC] = moving
         board[toR][toC] = captured
 
@@ -613,6 +753,14 @@ class ChessBoardController(
 
         board[toR][toC] = finalPiece
         board[fromR][fromC] = null
+
+        // ---- Variant explosions ----
+        val didCapture = captured != null
+        if (didCapture && variant == GameVariant.ATOMIC) {
+            applyAtomicExplosion(toR, toC, moverColor = movingPiece.color)
+        } else if (didCapture && variant == GameVariant.NUCLEAR_BISHOPS && movingPiece.type == PieceType.BISHOP) {
+            applyNuclearBishopExplosion(toR, toC)
+        }
 
         // Update castling rights
         if (movingPiece.type == PieceType.KING) {
