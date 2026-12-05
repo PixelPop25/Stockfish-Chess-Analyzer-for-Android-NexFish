@@ -1,49 +1,39 @@
-# N64 Speedchess — Hybrid Online / Offline Chess Suite
+# N64 Speedchess v2.0
 
-Lightweight Android chess app focused on analysis, sparring, puzzles, and training.
+Online Stockfish + optional offline UCI · Solid Canvas Staunton pieces · Stale-suggestion fixes
 
-## Design
+## What's fixed / added in this build
 
-Modern phones are almost always online, so:
+| Item | Status |
+|------|--------|
+| Hollow Unicode white pieces | **Replaced** with solid Canvas-drawn Staunton pieces (`StauntonPieces.kt`) |
+| "Piece takes b4" ghost suggestions | **Fixed** – cancel in-flight jobs on FEN change + validate piece exists before English label |
+| Engine Move button wrapping | **Fixed** – `maxLines = 1`, `softWrap = false` |
+| Check square highlight | Bright red `#DC2626` |
+| Premove origin/destination | Translucent red `#88EF4444` on both squares |
+| FEN evaluation cache (Room) | `AnalyzedPositionEntity` table ready |
+| End-of-game accuracy utility | `GameAccuracy.kt` (White/Black report) |
+| No shifting Check! banner | Kept – game-over card only |
+| GitHub Actions APK build | Included |
 
-- **Default**: Online Stockfish APIs (stockfish.online + chess-api.com fallback). Strong enough for analysis and engine games.
-- **Optional Offline**: Load a local Stockfish binary (ARM64) via Storage Access Framework if you want true offline play or higher depth.
+## Board pieces
 
-No paid APIs. No cloud accounts required for core features. APK stays small.
+Pieces are **drawn** with Compose Canvas paths (filled + outlined Staunton silhouettes).  
+Unicode glyphs are **not** used on the board. Keep Unicode only for move-classification badges (`!!` `??` etc.).
 
-## Features
+## Build APK
 
-- Hybrid engine manager (Online-first + optional local UCI)
-- PGN paste → sanitization → analysis with evaluation bar + move classification
-- Adaptive engine sparring (Elo-limited)
-- Multi-profile local storage (Room)
-- Glass / modern Compose UI
-- GitHub Actions CI that produces installable debug APKs
+1. Push this folder to GitHub  
+2. Actions → **Android CI – Build APKs** → download debug artifact  
+3. Install on device  
 
-## How to get an APK
+Online Stockfish works immediately. Offline binary remains optional via folder picker.
 
-1. Push this repo to GitHub.
-2. Go to **Actions** → the "Android Build" workflow runs automatically (or trigger it manually).
-3. Download the **N64Speedchess-debug** artifact and sideload it.
+## Still next (per eng spec)
 
-## Offline Engine (optional)
-
-1. Download an Android arm64 Stockfish build.
-2. In the app choose "Select Stockfish Folder" and pick the folder that contains the binary (and any `.nnue` files).
-3. The app copies it into private storage and runs it via UCI.
-
-## Project Structure
-
-```
-n64speedchess/
-├── app/src/main/java/com/pixelpop25/n64speedchess/
-│   ├── MainActivity.kt
-│   ├── engine/EngineManager.kt      ← Online + Offline Stockfish
-│   ├── chess/                       ← Board, PGN parser, models
-│   ├── data/AppDatabase.kt          ← Multi-profile Room DB
-│   └── ui/
-├── .github/workflows/android-build.yml
-└── README.md
-```
-
-Built with Kotlin + Jetpack Compose + Room.
+- Full 10-move paced PV arrows
+- Pre-game White/Black/Random overlay with auto engine turns
+- Wire GameAccuracy into game-over UI with live classification
+- Image/screenshot board importer
+- Nuclear Bishops / Atomic / Anti-Chess full rule enforcement (WIP controller has foundations)
+- Vector action icons replacing emoji control bar

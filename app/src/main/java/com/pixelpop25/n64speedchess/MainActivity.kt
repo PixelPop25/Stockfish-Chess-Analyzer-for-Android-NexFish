@@ -35,6 +35,7 @@ import com.pixelpop25.n64speedchess.engine.EngineEval
 import com.pixelpop25.n64speedchess.engine.EngineManager
 import com.pixelpop25.n64speedchess.ui.components.ChessBoardView
 import com.pixelpop25.n64speedchess.ui.components.GlassCard
+import com.pixelpop25.n64speedchess.ui.components.ClassificationBadge
 import com.pixelpop25.n64speedchess.ui.components.InsightBanner
 import com.pixelpop25.n64speedchess.ui.components.MomentumBar
 import com.pixelpop25.n64speedchess.ui.theme.*
@@ -132,6 +133,10 @@ fun NexusApp(
     var timeControl by remember { mutableStateOf(TimeControl.BLITZ_3_2) }
     var premoveFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var premoveTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    // Live classification context
+    var evalBeforeMove by remember { mutableIntStateOf(0) }
+    var bestBeforeMove by remember { mutableStateOf<String?>(null) }
+    var classVersion by remember { mutableIntStateOf(0) }
     var vsEngine by remember { mutableStateOf(true) }
 
     // Always-on evaluation from cold start
@@ -153,6 +158,22 @@ fun NexusApp(
         legalTargets = emptyList()
     }
 
+    fun snapshotEvalBeforeMove() {
+        evalBeforeMove = currentEval.scoreCp
+        bestBeforeMove = currentEval.bestMove.ifBlank { null }
+    }
+
+    fun classifyPendingMove() {
+        if (controller.moveRecords.isEmpty()) return
+        controller.classifyLastMove(
+            evalCpBefore = evalBeforeMove,
+            evalCpAfter = currentEval.scoreCp,
+            bestUciBefore = bestBeforeMove
+        )
+        classVersion++
+        boardVersion++
+    }
+
     fun uciToSquares(uci: String): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
         if (uci.length < 4) return null
         val from = (8 - (uci[1] - '0')) to (uci[0] - 'a')
@@ -166,12 +187,17 @@ fun NexusApp(
             engineManager.setEloStrength(engineStrength)
             engineManager.requestBestMove(fen, moveTimeMs = 700)
             delay(900)
+            snapshotEvalBeforeMove()
             val uci = engineManager.currentEval.value.bestMove
             if (uci.isNotBlank() && controller.applyUciMove(uci)) {
                 uciToSquares(uci)?.let { (f, t) ->
                     lastMoveFrom = f; lastMoveTo = t
                 }
                 refreshBoard()
+                // classify engine move after a short analysis of resulting position
+                engineManager.analyzeFen(controller.toFen(), depth = 12)
+                delay(900)
+                classifyPendingMove()
                 // Apply premove if set
                 val pf = premoveFrom
                 val pt = premoveTo
@@ -223,6 +249,7 @@ fun NexusApp(
 
         val sel = selectedSquare
         if (sel != null && (r to c) in legalTargets) {
+            snapshotEvalBeforeMove()
             val uci = controller.makeMove(sel.first, sel.second, r, c)
             if (uci != null) {
                 lastMoveFrom = sel
@@ -230,7 +257,11 @@ fun NexusApp(
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 if (controller.isInCheck) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 refreshBoard()
-                scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
+                scope.launch {
+                    engineManager.analyzeFen(controller.toFen(), depth = 14)
+                    delay(1100)
+                    classifyPendingMove()
+                }
                 if (vsEngine && !controller.isCheckmate && !controller.isStalemate) {
                     playEngineReply()
                 }
@@ -339,6 +370,9 @@ fun NexusApp(
                     timeControl = timeControl,
                     vsEngine = vsEngine,
                     premoveActive = premoveFrom != null,
+                    premoveFromSq = premoveFrom,
+                    premoveToSq = premoveTo,
+                    classVersion = classVersion,
                     arrowFrom = previewArrowFrom,
                     arrowTo = previewArrowTo,
                     onStrengthChange = { engineStrength = it },
@@ -560,6 +594,40 @@ fun NexusApp(
 }
 
 
+
+@Composable
+private fun AccuracyRow(report: AccuracyReport, colors: NexusColors) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            report.side.name.lowercase().replaceFirstChar { it.uppercase() },
+            color = colors.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp
+        )
+        Text(
+            "${"%.1f".format(report.accuracyPercent)}%",
+            color = when {
+                report.accuracyPercent >= 90 -> BestGreen
+                report.accuracyPercent >= 75 -> GreatBlue
+                report.accuracyPercent >= 60 -> InaccuracyYellow
+                else -> BlunderRed
+            },
+            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp
+        )
+        Text(
+            "ACPL ${"%.0f".format(report.averageCpl)}",
+            color = colors.textSecondary,
+            fontSize = 11.sp
+        )
+    }
+    Text(report.summary.substringAfter("· ").trim(), color = colors.textSecondary, fontSize = 11.sp)
+}
+
 // ===================== PLAY =====================
 
 @Composable
@@ -577,6 +645,9 @@ fun PlayScreen(
     timeControl: TimeControl,
     vsEngine: Boolean,
     premoveActive: Boolean,
+    premoveFromSq: Pair<Int, Int>? = null,
+    premoveToSq: Pair<Int, Int>? = null,
+    classVersion: Int = 0,
     arrowFrom: Pair<Int, Int>?,
     arrowTo: Pair<Int, Int>?,
     onStrengthChange: (Int) -> Unit,
@@ -599,8 +670,10 @@ fun PlayScreen(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
-        // Game-over only (no shifting Check! banner)
+        // Game-over only (no shifting Check! banner) + accuracy for both sides
         if (controller.isCheckmate || controller.isStalemate) {
+            val records = controller.moveRecords
+            val (whiteAcc, blackAcc) = GameAccuracy.bothSides(records)
             GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp), pulse = true) {
                 Text(
                     controller.gameOverReason ?: if (controller.isCheckmate) "Checkmate" else "Stalemate",
@@ -610,7 +683,33 @@ fun PlayScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
+                if (records.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("ACCURACY", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    Spacer(Modifier.height(6.dp))
+                    AccuracyRow(whiteAcc, colors)
+                    Spacer(Modifier.height(4.dp))
+                    AccuracyRow(blackAcc, colors)
+                    Spacer(Modifier.height(8.dp))
+                    // Badge tallies for the whole game
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        listOf(
+                            MoveClassification.BRILLIANT to (whiteAcc.brilliant + blackAcc.brilliant),
+                            MoveClassification.GREAT to (whiteAcc.great + blackAcc.great),
+                            MoveClassification.BEST to (whiteAcc.best + blackAcc.best),
+                            MoveClassification.INACCURACY to (whiteAcc.inaccuracy + blackAcc.inaccuracy),
+                            MoveClassification.MISTAKE to (whiteAcc.mistake + blackAcc.mistake),
+                            MoveClassification.BLUNDER to (whiteAcc.blunder + blackAcc.blunder)
+                        ).filter { it.second > 0 }.forEach { (cls, n) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ClassificationBadge(cls)
+                                Spacer(Modifier.width(3.dp))
+                                Text("×$n", color = colors.textSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = { onNewGame(controller.variant) },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
@@ -646,6 +745,9 @@ fun PlayScreen(
             branchMode = branchMode,
             arrowFrom = arrowFrom,
             arrowTo = arrowTo,
+            premoveFrom = premoveFromSq,
+            premoveTo = premoveToSq,
+            lastClassification = controller.lastMoveClassification(),
             onSquareClick = onSquareClick,
             modifier = Modifier.fillMaxWidth()
         )
@@ -683,9 +785,16 @@ fun PlayScreen(
                 modifier = Modifier.weight(1.6f).height(44.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
             ) {
-                Text("Engine Move", color = if (colors.isDark) colors.bg else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Engine Move",
+                    color = if (colors.isDark) colors.bg else Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
             // Eval preview
             TextButton("🔮", onClick = onEvalPreview, modifier = Modifier.weight(1f), colors = colors)
@@ -733,6 +842,7 @@ fun PlayScreen(
                         ?: currentEval.bestMove
                     val scorePart = Regex("""\(([^)]+)\)""").find(line)?.groupValues?.getOrNull(1) ?: ""
                     val english = MoveLanguage.describeUci(uci, controller)
+                    if (english == "…" || english.isBlank()) return@forEachIndexed
                     val label = if (scorePart.isNotBlank()) "$english  ·  $scorePart" else english
                     add(uci to label)
                 }
@@ -763,6 +873,42 @@ fun PlayScreen(
         }
 
         Spacer(Modifier.height(12.dp))
+
+        // Annotated move list with classification badges
+        @Suppress("UNUSED_VARIABLE")
+        val _cv = classVersion // force recompose when classifications update
+        val records = controller.moveRecords
+        if (records.isNotEmpty()) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("MOVES", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Spacer(Modifier.height(8.dp))
+                records.takeLast(24).forEach { rec ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "${rec.moveNumber}${if (rec.color == PieceColor.WHITE) "." else "..."}",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.width(36.dp)
+                        )
+                        Text(
+                            rec.san,
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ClassificationBadge(rec.classification)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
 
         GlassCard(Modifier.fillMaxWidth()) {
             Text("ENGINE  $engineStrength ELO", color = colors.accent, fontSize = 11.sp,

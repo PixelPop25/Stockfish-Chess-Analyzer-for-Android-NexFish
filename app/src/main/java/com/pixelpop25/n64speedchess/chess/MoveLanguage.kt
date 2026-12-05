@@ -1,6 +1,10 @@
 package com.pixelpop25.n64speedchess.chess
 
-/** Translate UCI (and optional board context) into plain English for the suggestion cards. */
+/**
+ * Translate UCI into plain English for suggestion cards.
+ * Always validates the moving piece against the *current* board so stale
+ * engine responses never produce "Piece takes …" ghosts.
+ */
 object MoveLanguage {
 
     fun describeUci(uci: String, controller: ChessBoardController? = null): String {
@@ -12,14 +16,17 @@ object MoveLanguage {
         if (fromC !in 0..7 || fromR !in 0..7 || toC !in 0..7 || toR !in 0..7) return uci
 
         val toSq = "${'a' + toC}${8 - toR}"
-        val fromSq = "${'a' + fromC}${8 - fromR}"
 
-        // Castling
         val piece = controller?.board?.getOrNull(fromR)?.getOrNull(fromC)
+
+        // Stale-response guard: from-square empty means this UCI is for an old position
+        if (controller != null && piece == null) {
+            return "…"
+        }
+
         if (piece?.type == PieceType.KING && kotlin.math.abs(toC - fromC) == 2) {
             return if (toC > fromC) "Castles kingside" else "Castles queenside"
         }
-        // Also detect from UCI alone when king moves two files
         if (piece == null && fromC == 4 && (toC == 6 || toC == 2) && fromR == toR) {
             return if (toC == 6) "Castles kingside" else "Castles queenside"
         }
@@ -31,10 +38,7 @@ object MoveLanguage {
             PieceType.BISHOP -> "Bishop"
             PieceType.KNIGHT -> "Knight"
             PieceType.PAWN -> "Pawn"
-            null -> {
-                // Infer from promo or assume piece letter if present
-                if (uci.length >= 5) "Pawn" else "Piece"
-            }
+            null -> if (uci.length >= 5) "Pawn" else "Piece"
         }
 
         val isCapture = controller?.board?.getOrNull(toR)?.getOrNull(toC) != null
@@ -49,20 +53,19 @@ object MoveLanguage {
         } else ""
 
         return when {
-            isCapture && piece?.type == PieceType.PAWN ->
-                "Pawn takes $toSq$promo"
-            isCapture ->
-                "$name takes $toSq$promo"
-            piece?.type == PieceType.PAWN ->
-                "Pawn to $toSq$promo"
-            else ->
-                "$name to $toSq$promo"
+            isCapture && piece?.type == PieceType.PAWN -> "Pawn takes $toSq$promo"
+            isCapture -> "$name takes $toSq$promo"
+            piece?.type == PieceType.PAWN -> "Pawn to $toSq$promo"
+            else -> "$name to $toSq$promo"
         }
     }
 
-    /** Format a multipv engine line into English + score. */
-    fun formatSuggestion(index: Int, uciOrLine: String, scoreLabel: String, controller: ChessBoardController?): String {
-        // Line may already be "1. e2e4  (+0.32  d14)" — extract first UCI token
+    fun formatSuggestion(
+        index: Int,
+        uciOrLine: String,
+        scoreLabel: String,
+        controller: ChessBoardController?
+    ): String {
         val token = uciOrLine
             .removePrefix("$index.")
             .trim()
@@ -71,6 +74,7 @@ object MoveLanguage {
             ?: uciOrLine.split(Regex("\\s+")).firstOrNull().orEmpty()
 
         val english = describeUci(token, controller)
+        if (english == "…") return "…"
         return if (scoreLabel.isNotBlank()) "$english  ·  $scoreLabel" else english
     }
 }

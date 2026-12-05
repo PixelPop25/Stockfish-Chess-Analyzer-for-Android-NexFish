@@ -47,6 +47,9 @@ class ChessBoardController(
     val moveHistoryUci: List<String> get() = history.map { it.uci }
     val moveHistorySan: List<String> get() = history.map { it.san }
 
+    private val _moveRecords = mutableListOf<MoveRecord>()
+    val moveRecords: List<MoveRecord> get() = _moveRecords.toList()
+
     init {
         resetBoard(variant)
     }
@@ -66,6 +69,7 @@ class ChessBoardController(
         isInCheck = false
         gameOverReason = null
         history.clear()
+        _moveRecords.clear()
 
         when (variant) {
             GameVariant.STANDARD, GameVariant.MANDATORY_CAPTURE, GameVariant.ATOMIC,
@@ -636,16 +640,32 @@ class ChessBoardController(
 
         // Clocks
         if (isCapture || isPawnMove) halfMoveClock = 0 else halfMoveClock++
+        val mover = activeColor
+        val moveNumber = fullMoveNumber
         if (activeColor == PieceColor.BLACK) fullMoveNumber++
 
         activeColor = opposite(activeColor)
         updateCheckStatus()
+
+        _moveRecords.add(
+            MoveRecord(
+                ply = _moveRecords.size + 1,
+                moveNumber = moveNumber,
+                color = mover,
+                san = san,
+                uci = uci,
+                fenAfter = toFen(),
+                evalCp = 0,
+                classification = MoveClassification.BEST
+            )
+        )
         return uci
     }
 
     fun undoMove(): Boolean {
         if (history.isEmpty()) return false
         val snap = history.removeAt(history.lastIndex)
+        if (_moveRecords.isNotEmpty()) _moveRecords.removeAt(_moveRecords.lastIndex)
         loadFen(snap.fen)
         whiteCanCastleKingside = snap.whiteCastleK
         whiteCanCastleQueenside = snap.whiteCastleQ
@@ -767,6 +787,30 @@ class ChessBoardController(
 
     // Backward-compatible aliases used by older UI code
     fun getPseudoLegalTargets(fromR: Int, fromC: Int): List<Pair<Int, Int>> = getLegalTargets(fromR, fromC)
+
+
+    /** Update the most recent move with engine-based classification. */
+    fun classifyLastMove(
+        evalCpBefore: Int,
+        evalCpAfter: Int,
+        bestUciBefore: String?
+    ) {
+        if (_moveRecords.isEmpty()) return
+        val last = _moveRecords.last()
+        val (cls, cpl) = MoveClassifier.classify(
+            playedUci = last.uci,
+            bestUciBefore = bestUciBefore,
+            evalCpBefore = evalCpBefore,
+            evalCpAfter = evalCpAfter,
+            mover = last.color
+        )
+        _moveRecords[_moveRecords.lastIndex] = last.copy(
+            classification = cls,
+            evalCp = cpl
+        )
+    }
+
+    fun lastMoveClassification(): MoveClassification? = _moveRecords.lastOrNull()?.classification
 
     fun applyUciMove(uci: String): Boolean {
         if (uci.length < 4) return false

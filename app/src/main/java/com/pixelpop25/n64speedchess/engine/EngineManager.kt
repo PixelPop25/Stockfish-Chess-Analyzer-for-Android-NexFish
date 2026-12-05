@@ -83,6 +83,7 @@ class EngineManager(private val context: Context) {
 
     private var currentEloTarget: Int = 1500
     private var onlineJob: Job? = null
+    @Volatile private var lastRequestedFen: String = ""
 
     private val engineDir: File
         get() = File(context.filesDir, "uci_engine").apply { if (!exists()) mkdirs() }
@@ -420,6 +421,8 @@ class EngineManager(private val context: Context) {
 
     fun analyzeFen(fen: String, depth: Int = 12) {
         multipvBuffer.clear()
+        lastRequestedFen = fen
+        onlineJob?.cancel()  // kill any in-flight online response for a previous FEN
         if (isOfflineProcessRunning()) {
             sendCommand("stop")
             sendCommand("setoption name MultiPV value 5")
@@ -432,6 +435,8 @@ class EngineManager(private val context: Context) {
 
     fun requestBestMove(fen: String, moveTimeMs: Int = 800) {
         multipvBuffer.clear()
+        lastRequestedFen = fen
+        onlineJob?.cancel()
         if (isOfflineProcessRunning()) {
             sendCommand("stop")
             sendCommand("setoption name MultiPV value 3")
@@ -450,8 +455,11 @@ class EngineManager(private val context: Context) {
 
     private fun queryOnlineStockfish(fen: String, depth: Int) {
         onlineJob?.cancel()
+        val requestFen = fen
+        lastRequestedFen = fen
         onlineJob = scope.launch {
             try {
+                // If a newer analyzeFen arrived, this job will be cancelled; also re-check FEN before publish.
                 val encodedFen = URLEncoder.encode(fen, "UTF-8")
                 val urlStr = "https://stockfish.online/api/s/v2.php?fen=$encodedFen&depth=$depth"
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {

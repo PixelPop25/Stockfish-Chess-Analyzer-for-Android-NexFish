@@ -169,40 +169,10 @@ fun InsightBanner(
     }
 }
 
-/** Alexandria-style piece: white gets dark outline via stacked text for contrast on light squares. */
+/** Classification / badge helper – board pieces use StauntonPieceView. */
 @Composable
 private fun PieceGlyph(piece: ChessPiece, fontSize: androidx.compose.ui.unit.TextUnit = 30.sp) {
-    val symbol = piece.unicodeSymbol()
-    if (piece.color == PieceColor.WHITE) {
-        // Dark outline layers + bright fill
-        Box(contentAlignment = Alignment.Center) {
-            val outlineStyle = TextStyle(
-                fontSize = fontSize,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF1A1208),
-                shadow = Shadow(Color(0xFF1A1208), Offset(0f, 0f), 4f)
-            )
-            Text(symbol, style = outlineStyle)
-            Text(
-                symbol,
-                style = TextStyle(
-                    fontSize = fontSize,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFFFFF8F0)
-                )
-            )
-        }
-    } else {
-        Text(
-            symbol,
-            style = TextStyle(
-                fontSize = fontSize,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF14100C),
-                shadow = Shadow(Color(0x66000000), Offset(1f, 1f), 2f)
-            )
-        )
-    }
+    StauntonPieceView(piece = piece, modifier = Modifier.fillMaxSize().padding(2.dp))
 }
 
 @Composable
@@ -217,6 +187,9 @@ fun ChessBoardView(
     branchMode: Boolean = false,
     arrowFrom: Pair<Int, Int>? = null,
     arrowTo: Pair<Int, Int>? = null,
+    premoveFrom: Pair<Int, Int>? = null,
+    premoveTo: Pair<Int, Int>? = null,
+    lastClassification: MoveClassification? = null,
     onSquareClick: (Int, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -273,8 +246,10 @@ fun ChessBoardView(
                                     val isArrowEnd = arrowTo == (r to c)
                                     val isArrowStart = arrowFrom == (r to c)
 
+                                    val isPremove = premoveFrom == (r to c) || premoveTo == (r to c)
                                     val bgColor = when {
                                         isCheckSquare -> BoardCheckGlow
+                                        isPremove -> Color(0x88EF4444)
                                         isSelected -> BoardSelected
                                         isArrowEnd || isArrowStart -> colors.accent.copy(alpha = 0.4f)
                                         isLastFrom || isLastTo -> BoardLastMove
@@ -308,7 +283,13 @@ fun ChessBoardView(
                                             )
                                         }
                                         if (piece != null) {
-                                            PieceGlyph(piece)
+                                            StauntonPieceView(piece = piece, modifier = Modifier.fillMaxSize().padding(2.dp))
+                                        }
+                                        if (isLastTo && lastClassification != null) {
+                                            ClassificationBadge(
+                                                classification = lastClassification,
+                                                modifier = Modifier.align(Alignment.TopEnd).padding(1.dp)
+                                            )
                                         }
                                         // Coordinate labels on rim squares
                                         if (displayC == 0) {
@@ -356,5 +337,39 @@ fun ChessBoardView(
                 }
             }
         }
+    }
+}
+
+/** Move quality badge – Unicode NAG glyphs only (not used for board pieces). */
+@Composable
+fun ClassificationBadge(
+    classification: MoveClassification,
+    modifier: Modifier = Modifier
+) {
+    val bg = when (classification) {
+        MoveClassification.BRILLIANT -> BrilliantCyan
+        MoveClassification.GREAT -> GreatBlue
+        MoveClassification.BEST, MoveClassification.BOOK -> BestGreen
+        MoveClassification.INACCURACY -> InaccuracyYellow
+        MoveClassification.MISTAKE -> MistakeOrange
+        MoveClassification.BLUNDER -> BlunderRed
+    }
+    val fg = when (classification) {
+        MoveClassification.INACCURACY, MoveClassification.MISTAKE -> Color(0xFF1A1208)
+        else -> Color.White
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = classification.badge,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

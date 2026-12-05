@@ -24,6 +24,19 @@ data class OpeningProgress(
     val xpEarned: Int = 0
 )
 
+/** Persistent FEN evaluation cache – avoids repeat network/UCI hits for known positions. */
+@Entity(tableName = "analyzed_positions")
+data class AnalyzedPositionEntity(
+    @PrimaryKey val fen: String,
+    val bestMove: String = "",
+    val scoreCp: Int = 0,
+    val mateIn: Int? = null,
+    val pvLine: String = "",          // space-separated UCI moves
+    val depth: Int = 0,
+    val sourceLabel: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface ChessDao {
     @Query("SELECT * FROM user_profiles ORDER BY createdAt DESC")
@@ -43,9 +56,23 @@ interface ChessDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOpening(opening: OpeningProgress)
+
+    // ---- FEN cache ----
+    @Query("SELECT * FROM analyzed_positions WHERE fen = :fen LIMIT 1")
+    suspend fun getCachedPosition(fen: String): AnalyzedPositionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAnalyzedPosition(pos: AnalyzedPositionEntity)
+
+    @Query("DELETE FROM analyzed_positions WHERE updatedAt < :cutoff")
+    suspend fun pruneOldPositions(cutoff: Long)
 }
 
-@Database(entities = [UserProfile::class, OpeningProgress::class], version = 1, exportSchema = false)
+@Database(
+    entities = [UserProfile::class, OpeningProgress::class, AnalyzedPositionEntity::class],
+    version = 2,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chessDao(): ChessDao
 
@@ -59,7 +86,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "n64_speedchess_db"
-                ).build()
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }

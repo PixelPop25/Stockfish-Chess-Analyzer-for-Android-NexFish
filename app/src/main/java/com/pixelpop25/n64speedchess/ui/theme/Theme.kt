@@ -38,7 +38,7 @@ val BoardDarkSquare = Color(0xFFB58863)  // walnut
 val BoardLastMove = Color(0x99C4A35A)
 val BoardSelected = Color(0xAA8B7355)
 val BoardLegalDot = Color(0x66000000)
-val BoardCheckGlow = Color(0xCCB85C38)
+val BoardCheckGlow = Color(0xEEDC2626)
 val BoardCapture = Color(0x99B85C38)
 
 // NAG colors (work on both themes)
