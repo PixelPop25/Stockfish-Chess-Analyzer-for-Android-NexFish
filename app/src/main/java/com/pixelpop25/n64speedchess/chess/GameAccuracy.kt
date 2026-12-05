@@ -1,10 +1,6 @@
 package com.pixelpop25.n64speedchess.chess
 
-/**
- * End-of-game accuracy report for White or Black.
- * Prefer real centipawn loss stored on MoveRecord.evalCp; fall back to
- * classification bucket estimates when CPL was never written.
- */
+/** End-of-game accuracy summary for one side. Evaluations are White-centric centipawns. */
 data class AccuracyReport(
     val side: PieceColor,
     val movesPlayed: Int,
@@ -19,47 +15,56 @@ data class AccuracyReport(
     val summary: String
 )
 
+/**
+ * Derives centipawn loss from each move's before/after evaluations. A positive CPL always means
+ * the player made the position worse, regardless of which colour moved. Since old records do not
+ * carry an explicit CPL field, classifications provide a conservative fallback when the evals
+ * are identical/defaulted.
+ */
 object GameAccuracy {
-
     fun reportFor(side: PieceColor, moves: List<MoveRecord>): AccuracyReport {
         val sideMoves = moves.filter { it.color == side }
-        if (sideMoves.isEmpty()) {
-            return AccuracyReport(
-                side = side,
-                movesPlayed = 0,
-                averageCpl = 0.0,
-                accuracyPercent = 100.0,
-                brilliant = 0, great = 0, best = 0,
-                inaccuracy = 0, mistake = 0, blunder = 0,
-                summary = "No moves recorded for ${side.name.lowercase()}."
-            )
-        }
+        if (sideMoves.isEmpty()) return AccuracyReport(
+            side, 0, 0.0, 100.0, 0, 0, 0, 0, 0, 0,
+            "No moves recorded for ${side.name.lowercase()}."
+        )
 
-        var brilliant = 0; var great = 0; var best = 0
-        var inaccuracy = 0; var mistake = 0; var blunder = 0
+        var brilliant = 0
+        var great = 0
+        var best = 0
+        var inaccuracy = 0
+        var mistake = 0
+        var blunder = 0
         var cplSum = 0.0
 
-        for (m in sideMoves) {
-            when (m.classification) {
+        for (move in sideMoves) {
+            when (move.classification) {
                 MoveClassification.BRILLIANT -> brilliant++
                 MoveClassification.GREAT -> great++
-                MoveClassification.BEST, MoveClassification.BOOK -> best++
+                MoveClassification.BEST,
+                MoveClassification.EXCELLENT,
+                MoveClassification.GOOD -> best++
                 MoveClassification.INACCURACY -> inaccuracy++
                 MoveClassification.MISTAKE -> mistake++
                 MoveClassification.BLUNDER -> blunder++
             }
-            cplSum += when {
-                m.evalCp > 0 -> m.evalCp.toDouble()
-                m.classification == MoveClassification.INACCURACY -> 40.0
-                m.classification == MoveClassification.MISTAKE -> 90.0
-                m.classification == MoveClassification.BLUNDER -> 180.0
+
+            val measuredCpl = when (side) {
+                PieceColor.WHITE -> (move.evalBeforeCp - move.evalAfterCp).coerceAtLeast(0)
+                PieceColor.BLACK -> (move.evalAfterCp - move.evalBeforeCp).coerceAtLeast(0)
+            }
+            val cpl = if (measuredCpl > 0) measuredCpl.toDouble() else when (move.classification) {
+                MoveClassification.INACCURACY -> 40.0
+                MoveClassification.MISTAKE -> 90.0
+                MoveClassification.BLUNDER -> 180.0
                 else -> 0.0
             }
+            cplSum += cpl
         }
 
         val acpl = cplSum / sideMoves.size
-        val accuracy = (100.0 - acpl * 0.35).coerceIn(0.0, 100.0)
-
+        // Smooth, bounded score: zero loss is 100%, and accuracy falls progressively with CPL.
+        val accuracy = (100.0 * kotlin.math.exp(-0.0035 * acpl)).coerceIn(0.0, 100.0)
         val label = when {
             accuracy >= 95 -> "Elite precision"
             accuracy >= 85 -> "Strong play"
@@ -67,20 +72,10 @@ object GameAccuracy {
             accuracy >= 55 -> "Inconsistent"
             else -> "Rough game — review blunders"
         }
-
         val sideName = side.name.lowercase().replaceFirstChar { it.uppercase() }
         return AccuracyReport(
-            side = side,
-            movesPlayed = sideMoves.size,
-            averageCpl = acpl,
-            accuracyPercent = accuracy,
-            brilliant = brilliant,
-            great = great,
-            best = best,
-            inaccuracy = inaccuracy,
-            mistake = mistake,
-            blunder = blunder,
-            summary = "$sideName: ${"%.1f".format(accuracy)}% · ACPL ${"%.0f".format(acpl)} · $label"
+            side, sideMoves.size, acpl, accuracy, brilliant, great, best, inaccuracy, mistake, blunder,
+            "$sideName: ${"%.1f".format(accuracy)}% · ACPL ${"%.0f".format(acpl)} · $label"
         )
     }
 
