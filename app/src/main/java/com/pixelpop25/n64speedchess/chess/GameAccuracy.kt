@@ -1,89 +1,100 @@
 package com.pixelpop25.n64speedchess.chess
 
-/**
- * End-of-game accuracy report for White or Black.
- * Prefer real centipawn loss stored on MoveRecord.evalCp; fall back to
- * classification bucket estimates when CPL was never written.
- */
-data class AccuracyReport(
-    val side: PieceColor,
-    val movesPlayed: Int,
-    val averageCpl: Double,
-    val accuracyPercent: Double,
-    val brilliant: Int,
-    val great: Int,
-    val best: Int,
-    val inaccuracy: Int,
-    val mistake: Int,
-    val blunder: Int,
-    val summary: String
-)
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
+/**
+ * End-of-game accuracy from reviewed [MoveRecord]s.
+ * CPL is derived from [MoveRecord.evalBeforeCp] / [MoveRecord.evalAfterCp]
+ * (White-POV evals) and the side that moved — there is no [MoveRecord.evalCp].
+ */
 object GameAccuracy {
 
-    fun reportFor(side: PieceColor, moves: List<MoveRecord>): AccuracyReport {
-        val sideMoves = moves.filter { it.color == side }
-        if (sideMoves.isEmpty()) {
-            return AccuracyReport(
-                side = side,
-                movesPlayed = 0,
-                averageCpl = 0.0,
-                accuracyPercent = 100.0,
-                brilliant = 0, great = 0, best = 0,
-                inaccuracy = 0, mistake = 0, blunder = 0,
-                summary = "No moves recorded for ${side.name.lowercase()}."
-            )
+    data class SideReport(
+        val accuracyPercent: Double,
+        val acpl: Int,
+        val label: String,
+        val counts: Map<MoveClassification, Int>
+    )
+
+    data class GameReport(
+        val white: SideReport,
+        val black: SideReport,
+        val moves: List<MoveRecord>
+    )
+
+    /** Centipawn loss for the side that just moved (always ≥ 0). */
+    fun cplFor(m: MoveRecord): Int {
+        // eval* are from White's POV. Loss for the mover is how much *their* eval got worse.
+        val before = m.evalBeforeCp
+        val after = m.evalAfterCp
+        val loss = when (m.color) {
+            PieceColor.WHITE -> before - after   // white wants higher scores
+            PieceColor.BLACK -> after - before   // black wants lower (more negative) scores
         }
-
-        var brilliant = 0; var great = 0; var best = 0
-        var inaccuracy = 0; var mistake = 0; var blunder = 0
-        var cplSum = 0.0
-
-        for (m in sideMoves) {
-            when (m.classification) {
-                MoveClassification.BRILLIANT -> brilliant++
-                MoveClassification.GREAT -> great++
-                MoveClassification.BEST, MoveClassification.BOOK -> best++
-                MoveClassification.INACCURACY -> inaccuracy++
-                MoveClassification.MISTAKE -> mistake++
-                MoveClassification.BLUNDER -> blunder++
-            }
-            cplSum += when {
-                m.evalCp > 0 -> m.evalCp.toDouble()
-                m.classification == MoveClassification.INACCURACY -> 40.0
-                m.classification == MoveClassification.MISTAKE -> 90.0
-                m.classification == MoveClassification.BLUNDER -> 180.0
-                else -> 0.0
-            }
-        }
-
-        val acpl = cplSum / sideMoves.size
-        val accuracy = (100.0 - acpl * 0.35).coerceIn(0.0, 100.0)
-
-        val label = when {
-            accuracy >= 95 -> "Elite precision"
-            accuracy >= 85 -> "Strong play"
-            accuracy >= 70 -> "Solid"
-            accuracy >= 55 -> "Inconsistent"
-            else -> "Rough game — review blunders"
-        }
-
-        val sideName = side.name.lowercase().replaceFirstChar { it.uppercase() }
-        return AccuracyReport(
-            side = side,
-            movesPlayed = sideMoves.size,
-            averageCpl = acpl,
-            accuracyPercent = accuracy,
-            brilliant = brilliant,
-            great = great,
-            best = best,
-            inaccuracy = inaccuracy,
-            mistake = mistake,
-            blunder = blunder,
-            summary = "$sideName: ${"%.1f".format(accuracy)}% · ACPL ${"%.0f".format(acpl)} · $label"
-        )
+        return max(0, loss)
     }
 
-    fun bothSides(moves: List<MoveRecord>): Pair<AccuracyReport, AccuracyReport> =
-        reportFor(PieceColor.WHITE, moves) to reportFor(PieceColor.BLACK, moves)
+    fun classifyCpl(cpl: Int, isSacrifice: Boolean = false): MoveClassification {
+        if (isSacrifice && cpl <= 20) return MoveClassification.BRILLIANT
+        return when {
+            cpl <= 5 -> MoveClassification.BEST
+            cpl <= 15 -> MoveClassification.EXCELLENT
+            cpl <= 30 -> MoveClassification.GOOD
+            cpl <= 50 -> MoveClassification.INACCURACY
+            cpl <= 100 -> MoveClassification.MISTAKE
+            else -> MoveClassification.BLUNDER
+        }
+    }
+
+    /** Badge-worthy only — ordinary BEST/EXCELLENT/GOOD stay quiet on the board. */
+    fun badgeOrNull(c: MoveClassification): MoveClassification? = when (c) {
+        MoveClassification.BRILLIANT,
+        MoveClassification.GREAT,
+        MoveClassification.INACCURACY,
+        MoveClassification.MISTAKE,
+        MoveClassification.BLUNDER -> c
+        MoveClassification.BEST,
+        MoveClassification.EXCELLENT,
+        MoveClassification.GOOD -> null
+    }
+
+    fun report(moves: List<MoveRecord>): GameReport {
+        fun side(color: PieceColor): SideReport {
+            val sideMoves = moves.filter { it.color == color }
+            val cpls = sideMoves.map { cplFor(it) }
+            val acpl = if (cpls.isEmpty()) 0 else (cpls.average()).roundToInt()
+            val accuracy = Accuracy.fromAverageCpl(cpls.map { it.toDouble() }.let {
+                if (it.isEmpty()) 0.0 else it.average()
+            })
+            val counts = linkedMapOf<MoveClassification, Int>()
+            for (c in MoveClassification.entries) counts[c] = 0
+            for (m in sideMoves) {
+                val c = m.classification
+                counts[c] = (counts[c] ?: 0) + 1
+            }
+            return SideReport(
+                accuracyPercent = accuracy,
+                acpl = acpl,
+                label = Accuracy.labelForAcpl(acpl),
+                counts = counts
+            )
+        }
+        return GameReport(white = side(PieceColor.WHITE), black = side(PieceColor.BLACK), moves = moves)
+    }
+
+    /** Aggregate ACPL + accuracy% without needing full MoveRecord list. */
+    fun fromCplLists(whiteCpls: List<Int>, blackCpls: List<Int>): Pair<SideReport, SideReport> {
+        fun one(cpls: List<Int>): SideReport {
+            val acpl = if (cpls.isEmpty()) 0 else cpls.average().roundToInt()
+            return SideReport(
+                accuracyPercent = Accuracy.fromAverageCpl(if (cpls.isEmpty()) 0.0 else cpls.average().toDouble()),
+                acpl = acpl,
+                label = Accuracy.labelForAcpl(acpl),
+                counts = emptyMap()
+            )
+        }
+        return one(whiteCpls) to one(blackCpls)
+    }
 }

@@ -3,29 +3,20 @@ package com.pixelpop25.n64speedchess.chess
 import kotlin.math.abs
 
 /**
- * Classification is intentionally sparse:
- * - Book / ordinary best moves → no badge
- * - Only show !! / ! / ? / ?? when the move is clearly exceptional or an error
+ * Sparse board badges: ordinary best/good moves stay silent.
+ * Full ladder including EXCELLENT / GOOD lives in [GameAccuracy.classifyCpl].
  */
 object Accuracy {
 
     /**
      * @param cpl centipawn loss vs engine best (0 = best)
-     * @param isBook true if still in opening book line
+     * @param isBook true if still in opening book line (suppress badges)
      * @param isSacrifice material drop with non-negative eval swing
      */
     fun classify(cpl: Int, isBook: Boolean = false, isSacrifice: Boolean = false): MoveClassification? {
         if (isBook && cpl <= 30) return null
-        return when {
-            isSacrifice && cpl <= 20 -> MoveClassification.BRILLIANT
-            cpl <= 40 -> null // ordinary / fine — no badge
-            cpl in 41..80 -> MoveClassification.INACCURACY
-            cpl in 81..150 -> MoveClassification.MISTAKE
-            cpl > 150 -> MoveClassification.BLUNDER
-            else -> null
-        }.let { base ->
-            if (base == null && isSacrifice) MoveClassification.GREAT else base
-        }
+        val full = GameAccuracy.classifyCpl(cpl, isSacrifice)
+        return GameAccuracy.badgeOrNull(full)
     }
 
     fun fromAverageCpl(avgCpl: Double): Double {
