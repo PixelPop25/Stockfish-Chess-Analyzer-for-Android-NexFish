@@ -102,11 +102,11 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
         val off = uci?.takeIf { it.alive() }
         val name = off?.name
         val label = when {
-            mode == EngineMode.ONLINE_ONLY -> "Online Stockfish"
+            mode == EngineMode.ONLINE_ONLY -> "Stockfish 19 (online)"
             off != null && mode == EngineMode.OFFLINE_ONLY -> "$name (offline)"
             off != null -> "$name (offline) + online"
-            mode == EngineMode.OFFLINE_ONLY -> "Built-in engine (no local Stockfish found)"
-            else -> "Online Stockfish + built-in engine"
+            mode == EngineMode.OFFLINE_ONLY -> "Built-in engine (install official Stockfish 19 ARM64 binary for full strength)"
+            else -> "Stockfish 19 (online + offline)"
         }
         _status.value = EngineStatus(label, off != null, name, mode, message)
     }
@@ -190,7 +190,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                 if (eng != null) {
                     result = eng.search(
                         fen, whiteToMove, "go depth ${depth.coerceIn(1, 24)} movetime ${analysisCapMs(depth)}",
-                        mpv, emptyList(), 20_000, key, "Stockfish (offline)"
+                        mpv, emptyList(), 20_000, key, "Stockfish 19 (offline)"
                     )
                 }
             }
@@ -224,7 +224,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                 if (eng != null) {
                     val e = eng.search(
                         fen, whiteToMove, "go movetime ${timeMs.coerceIn(100, 30_000)}", 1,
-                        eloOptions(elo), timeMs + 6_000, key, "Stockfish (offline)"
+                        eloOptions(elo), timeMs + 6_000, key, "Stockfish 19 (offline)"
                     )
                     val mv = e?.bestMove
                     if (mv != null && pos.isLegalUci(mv)) return mv
@@ -315,7 +315,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
             conn.requestMethod = "GET"
             conn.connectTimeout = 5000
             conn.readTimeout = 9000
-            conn.setRequestProperty("User-Agent", "N64Speedchess-Android/2.0")
+            conn.setRequestProperty("User-Agent", "N64Speedchess-SF19-Android/2.3")
             if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else null
         } catch (_: Exception) {
             null
@@ -338,7 +338,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
             val mate = if (j.isNull("mate")) null else j.optString("mate", "").toIntOrNull()
             val cp = if (j.isNull("evaluation")) 0 else (j.optDouble("evaluation", 0.0) * 100.0).toInt()
             val score = if (mate != null && mate != 0) (if (mate > 0) 10_000 else -10_000) else cp
-            OnlineResult(best, score, mate?.takeIf { it != 0 }, if (cont.firstOrNull() == best) cont else listOf(best) + cont, depth, "Online Stockfish")
+            OnlineResult(best, score, mate?.takeIf { it != 0 }, if (cont.firstOrNull() == best) cont else listOf(best) + cont, depth, "Stockfish 19 (online)")
         } catch (_: Exception) {
             null
         }
@@ -411,7 +411,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
         private var writer: BufferedWriter? = null
         private val lines = Channel<String>(Channel.UNLIMITED)
         private val mutex = Mutex()
-        var name: String = "Stockfish"
+        var name: String = "Stockfish 19"
         private var limited = false
 
         fun alive(): Boolean = proc?.isAlive == true

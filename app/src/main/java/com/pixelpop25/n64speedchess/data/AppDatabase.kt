@@ -113,14 +113,49 @@ interface AnalysisDao {
     suspend fun trim(keep: Int)
 }
 
+
+@Entity(tableName = "cached_puzzles")
+data class CachedPuzzleEntity(
+    @PrimaryKey val id: String,
+    val fen: String,
+    val theme: String,
+    val goal: String,
+    val mateIn: Int,
+    val acceptCsv: String,
+    val source: String = "lichess",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface PuzzleDao {
+    @Query("SELECT COUNT(*) FROM cached_puzzles")
+    suspend fun count(): Int
+
+    @Query("SELECT * FROM cached_puzzles ORDER BY RANDOM() LIMIT 1")
+    suspend fun random(): CachedPuzzleEntity?
+
+    @Query("SELECT id FROM cached_puzzles ORDER BY updatedAt DESC")
+    suspend fun allIds(): List<String>
+
+    @Query("SELECT * FROM cached_puzzles WHERE id = :id LIMIT 1")
+    suspend fun byId(id: String): CachedPuzzleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(p: CachedPuzzleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(list: List<CachedPuzzleEntity>)
+}
+
 @Database(
-    entities = [UserProfile::class, OpeningProgress::class, AnalyzedPositionEntity::class, GameReviewEntity::class],
-    version = 2,
+    entities = [UserProfile::class, OpeningProgress::class, AnalyzedPositionEntity::class, GameReviewEntity::class, CachedPuzzleEntity::class],
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chessDao(): ChessDao
     abstract fun analysisDao(): AnalysisDao
+    abstract fun puzzleDao(): PuzzleDao
 
     companion object {
         @Volatile

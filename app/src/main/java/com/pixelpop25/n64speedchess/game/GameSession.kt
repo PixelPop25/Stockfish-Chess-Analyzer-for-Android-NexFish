@@ -176,9 +176,8 @@ class GameSession(
         if (matchState == MatchState.SETUP || matchState == MatchState.OVER) return
         if (controller.isGameOver) return
 
-        // Premoves disabled — ignore taps while the engine is thinking
         val racing = matchState == MatchState.RUNNING && controller.activeColor != humanColor
-        if (racing) return
+        if (racing) { handlePremoveTap(r, c); return }
 
         val sel = selected
         if (sel != null && (r to c) in targets) {
