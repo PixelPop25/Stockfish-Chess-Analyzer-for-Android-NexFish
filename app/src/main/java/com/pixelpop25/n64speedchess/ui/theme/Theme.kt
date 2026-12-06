@@ -40,11 +40,17 @@ val BoardSelected = Color(0xAA8B7355)
 val BoardLegalDot = Color(0x66000000)
 val BoardCheckGlow = Color(0xCCB85C38)
 val BoardCapture = Color(0x99B85C38)
+/** Bright red fill for the king in check (spec: #DC2626). */
+val BoardCheckRed = Color(0xFFDC2626)
+/** Translucent red tint for both squares of a queued pre-move (spec: #88EF4444). */
+val BoardPremoveTint = Color(0x88EF4444)
 
 // NAG colors (work on both themes)
 val BrilliantCyan = Color(0xFF1BADA6)
 val GreatBlue = Color(0xFF5C8BB0)
 val BestGreen = Color(0xFF96BC4B)
+val ExcellentGreen = Color(0xFF7FA650)
+val GoodGrey = Color(0xFF8E9AA0)
 val InaccuracyYellow = Color(0xFFF7C631)
 val MistakeOrange = Color(0xFFE6912C)
 val BlunderRed = Color(0xFFCA3431)
