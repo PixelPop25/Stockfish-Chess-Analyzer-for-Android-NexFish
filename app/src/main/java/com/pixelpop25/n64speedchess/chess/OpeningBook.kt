@@ -1,60 +1,34 @@
 package com.pixelpop25.n64speedchess.chess
 
-/**
- * Tiny opening book keyed by space-separated SAN mainline prefixes.
- * First matching longest line wins.
- */
+/** A short main line the player trains by playing [side] while the app answers the other colour. */
+data class Opening(
+    val eco: String,
+    val name: String,
+    val side: PieceColor,
+    val san: List<String>
+) {
+    val id: String get() = eco
+}
+
 object OpeningBook {
-    data class Opening(val name: String, val line: List<String>)
+    private fun l(s: String) = s.split(" ").filter { it.isNotBlank() }
 
-    private val book = listOf(
-        Opening("Italian Game", listOf("e4", "e5", "Nf3", "Nc6", "Bc4")),
-        Opening("Ruy Lopez", listOf("e4", "e5", "Nf3", "Nc6", "Bb5")),
-        Opening("Sicilian Defense", listOf("e4", "c5")),
-        Opening("Sicilian Najdorf", listOf("e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6", "Nc3", "a6")),
-        Opening("French Defense", listOf("e4", "e6")),
-        Opening("Caro-Kann", listOf("e4", "c6")),
-        Opening("Queen's Gambit", listOf("d4", "d5", "c4")),
-        Opening("Queen's Gambit Declined", listOf("d4", "d5", "c4", "e6")),
-        Opening("King's Indian Defense", listOf("d4", "Nf6", "c4", "g6")),
-        Opening("English Opening", listOf("c4")),
-        Opening("London System", listOf("d4", "d5", "Nf3", "Nf6", "Bf4")),
-        Opening("Scandinavian Defense", listOf("e4", "d5")),
-        Opening("Scotch Game", listOf("e4", "e5", "Nf3", "Nc6", "d4")),
-        Opening("Four Knights Game", listOf("e4", "e5", "Nf3", "Nc6", "Nc3", "Nf6")),
-        Opening("Vienna Game", listOf("e4", "e5", "Nc3")),
-        Opening("Bishop's Opening", listOf("e4", "e5", "Bc4")),
-        Opening("Center Game", listOf("e4", "e5", "d4")),
-        Opening("Alekhine Defense", listOf("e4", "Nf6")),
-        Opening("Modern Defense", listOf("e4", "g6")),
-        Opening("Pirc Defense", listOf("e4", "d6", "d4", "Nf6", "Nc3", "g6")),
-        Opening("Dutch Defense", listOf("d4", "f5")),
-        Opening("Benoni Defense", listOf("d4", "Nf6", "c4", "c5")),
-        Opening("Grünfeld Defense", listOf("d4", "Nf6", "c4", "g6", "Nc3", "d5")),
-        Opening("Nimzo-Indian Defense", listOf("d4", "Nf6", "c4", "e6", "Nc3", "Bb4")),
-        Opening("Queen's Indian Defense", listOf("d4", "Nf6", "c4", "e6", "Nf3", "b6")),
-        Opening("Catalan Opening", listOf("d4", "Nf6", "c4", "e6", "g3")),
-        Opening("Reti Opening", listOf("Nf3", "d5", "c4")),
-        Opening("Bird's Opening", listOf("f4")),
-        Opening("King's Gambit", listOf("e4", "e5", "f4")),
-        Opening("Danish Gambit", listOf("e4", "e5", "d4", "exd4", "c3"))
-    ).sortedByDescending { it.line.size }
+    val openings: List<Opening> = listOf(
+        Opening("C60", "Ruy Lopez", PieceColor.WHITE, l("e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O")),
+        Opening("B90", "Sicilian Najdorf", PieceColor.BLACK, l("e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6 Be3 e5 Nb3 Be6")),
+        Opening("D06", "Queen's Gambit", PieceColor.WHITE, l("d4 d5 c4 e6 Nc3 Nf6 Bg5 Be7 e3 O-O Nf3 Nbd7")),
+        Opening("C50", "Italian Game", PieceColor.WHITE, l("e4 e5 Nf3 Nc6 Bc4 Bc5 c3 Nf6 d3 d6 O-O O-O")),
+        Opening("C00", "French Defense", PieceColor.BLACK, l("e4 e6 d4 d5 Nc3 Bb4 e5 c5 a3 Bxc3+ bxc3 Ne7")),
+        Opening("B12", "Caro-Kann", PieceColor.BLACK, l("e4 c6 d4 d5 Nc3 dxe4 Nxe4 Bf5 Ng3 Bg6 h4 h6")),
+        Opening("E60", "King's Indian", PieceColor.BLACK, l("d4 Nf6 c4 g6 Nc3 Bg7 e4 d6 Nf3 O-O Be2 e5")),
+        Opening("A10", "English Opening", PieceColor.WHITE, l("c4 e5 Nc3 Nf6 Nf3 Nc6 g3 d5 cxd5 Nxd5 Bg2 Nb6")),
+        Opening("B01", "Scandinavian", PieceColor.BLACK, l("e4 d5 exd5 Qxd5 Nc3 Qa5 d4 Nf6 Nf3 c6 Bc4 Bf5")),
+        Opening("D02", "London System", PieceColor.WHITE, l("d4 d5 Bf4 Nf6 e3 e6 Nf3 c5 c3 Nc6 Nbd2 Bd6"))
+    )
 
-    fun identify(sanMoves: List<String>): String? {
-        if (sanMoves.isEmpty()) return null
-        for (o in book) {
-            if (sanMoves.size >= o.line.size &&
-                sanMoves.take(o.line.size).map { it.trim().trimEnd('+', '#') } == o.line
-            ) return o.name
-        }
-        // prefix match shorter
-        var best: Opening? = null
-        for (o in book) {
-            val n = minOf(o.line.size, sanMoves.size)
-            if (n >= 2 && sanMoves.take(n).map { it.trim().trimEnd('+', '#') } == o.line.take(n)) {
-                if (best == null || n > best.line.size) best = o.copy(name = o.name, line = o.line.take(n))
-            }
-        }
-        return best?.name
+    /** The expected move (UCI) at [ply] of [opening] from the position on [controller], or null if the line is over. */
+    fun expectedUci(opening: Opening, controller: ChessBoardController, ply: Int): String? {
+        val san = opening.san.getOrNull(ply) ?: return null
+        return controller.findMoveBySan(san)?.uci()
     }
 }

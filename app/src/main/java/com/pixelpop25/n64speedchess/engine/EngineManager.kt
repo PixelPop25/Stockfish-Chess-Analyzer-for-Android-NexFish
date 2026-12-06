@@ -2,15 +2,32 @@ package com.pixelpop25.n64speedchess.engine
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import androidx.documentfile.provider.DocumentFile
-import kotlinx.coroutines.*
+import com.pixelpop25.n64speedchess.chess.ChessBoardController
+import com.pixelpop25.n64speedchess.chess.GameResult
+import com.pixelpop25.n64speedchess.chess.PieceColor
+import com.pixelpop25.n64speedchess.chess.SimpleEngine
+import com.pixelpop25.n64speedchess.data.AnalysisDao
+import com.pixelpop25.n64speedchess.data.AnalyzedPositionEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
@@ -18,218 +35,545 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 
-data class EngineEval(
-    val depth: Int = 0,
-    val scoreCp: Int = 0,
-    val mateIn: Int? = null,
-    val bestMove: String = "",
-    val pvLine: List<String> = emptyList(),
-    /** MultiPV lines: "1. e2e4 (+0.32)" style strings for the UI */
-    val multipvLines: List<String> = emptyList(),
-    val sourceLabel: String = "Online Stockfish",
-    /** Human-readable insight, e.g. "Mate in 4" or "White is clearly better" */
-    val insight: String = ""
-) {
-    companion object {
-        fun buildInsight(scoreCp: Int, mateIn: Int?, bestMove: String): String {
-            return when {
-                mateIn != null && mateIn > 0 -> "Mate in $mateIn"
-                mateIn != null && mateIn < 0 -> "Mate in ${-mateIn} (against you)"
-                mateIn != null && mateIn == 0 -> "Checkmate"
-                scoreCp >= 500 -> "Winning advantage"
-                scoreCp >= 200 -> "Clear advantage"
-                scoreCp >= 80 -> "Slight edge"
-                scoreCp <= -500 -> "Losing position"
-                scoreCp <= -200 -> "Clear disadvantage"
-                scoreCp <= -80 -> "Slightly worse"
-                bestMove.isNotBlank() -> "Equal — best is $bestMove"
-                else -> ""
-            }
-        }
-    }
-}
+enum class EngineMode { AUTO, OFFLINE_ONLY, ONLINE_ONLY }
 
-enum class EngineBackendMode {
-    AUTO_ONLINE_FIRST,
-    FORCE_OFFLINE_UCI
-}
+data class EngineStatus(
+    val label: String,
+    val offlineReady: Boolean,
+    val offlineName: String?,
+    val mode: EngineMode,
+    val message: String = ""
+)
 
 /**
- * Supports both an offline UCI engine loaded via Storage Access Framework folder selection
- * AND a default Online Stockfish API fallback when no offline engine is loaded (or in auto mode).
+ * One place for every engine the app can use, in this order (AUTO mode):
+ *   1. memory LRU + Room cache  -> instant (0 ms), no network
+ *   2. local Stockfish (bundled libstockfish.so or an installed ARM64 binary), multi-threaded UCI
+ *   3. online Stockfish APIs
+ *   4. the built-in rules-aware engine ([SimpleEngine]) - always available, also the only engine
+ *      that understands the chaos variants.
+ *
+ * All analysis functions are cancellable suspend functions and return an [EngineEval] stamped with
+ * the position it belongs to, so a late answer for an old board can never be shown for a new one.
+ * Callers must pass a position snapshot they own ([ChessBoardController.copyForSearch]).
  */
-class EngineManager(private val context: Context) {
+class EngineManager(private val context: Context, private val dao: AnalysisDao) {
 
-    private var process: Process? = null
-    private var writer: BufferedWriter? = null
-    private var readerJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
-
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
+    private val memory = LruCache<String, EngineEval>(6000)
 
-    private val _backendMode = MutableStateFlow(EngineBackendMode.AUTO_ONLINE_FIRST)
-    val backendMode: StateFlow<EngineBackendMode> = _backendMode
+    private val _status = MutableStateFlow(EngineStatus("Starting…", false, null, EngineMode.AUTO))
+    val status: StateFlow<EngineStatus> = _status
 
-    private val _isEngineReady = MutableStateFlow(true)
-    val isEngineReady: StateFlow<Boolean> = _isEngineReady
+    @Volatile private var mode: EngineMode = runCatching {
+        EngineMode.valueOf(prefs.getString("mode", EngineMode.AUTO.name) ?: EngineMode.AUTO.name)
+    }.getOrDefault(EngineMode.AUTO)
 
-    private val _engineName = MutableStateFlow("Online Stockfish API (Default)")
-    val engineName: StateFlow<String> = _engineName
+    private var uci: UciEngine? = null
+    private val uciStartMutex = Mutex()
+    private var onlineFailures = 0
+    @Volatile private var onlineBackoffUntil = 0L
 
-    private val _currentEval = MutableStateFlow(EngineEval(sourceLabel = "Online Stockfish"))
-    val currentEval: StateFlow<EngineEval> = _currentEval
-
-    private var currentEloTarget: Int = 1500
-    private var onlineJob: Job? = null
-    /** Bumped on every new search so late network responses cannot overwrite a newer board. */
-    private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
-    @Volatile private var expectedFen: String = ""
-
-    private val memoryCache = object : LinkedHashMap<String, EngineEval>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, EngineEval>?): Boolean = size > 48
-    }
-
-    fun cachedEval(fen: String): EngineEval? = synchronized(memoryCache) { memoryCache[fen] }
-
-    private fun publishEval(fen: String, gen: Int, eval: EngineEval) {
-        if (gen != searchGeneration.get()) return
-        if (expectedFen.isNotBlank() && fen != expectedFen) return
-        val prev = _currentEval.value
-        // Avoid UI thrash: ignore shallower/equal-depth spam for the same best move
-        if (prev.bestMove == eval.bestMove &&
-            prev.scoreCp == eval.scoreCp &&
-            prev.mateIn == eval.mateIn &&
-            eval.depth < prev.depth
-        ) return
-        _currentEval.value = eval
-        synchronized(memoryCache) { memoryCache[fen] = eval }
-    }
-
-    private val engineDir: File
-        get() = File(context.filesDir, "uci_engine").apply { if (!exists()) mkdirs() }
-
-    private val engineBin: File get() = File(engineDir, "engine_bin")
+    private val installedDir: File get() = File(context.filesDir, "uci_engine").apply { if (!exists()) mkdirs() }
+    private val installedBin: File get() = File(installedDir, "engine_bin")
+    private val bundledBin: File get() = File(context.applicationInfo.nativeLibraryDir, "libstockfish.so")
 
     init {
-        if (engineBin.exists()) {
-            val savedLabel = prefs.getString("engine_label", "Installed Offline UCI Engine") ?: "Installed Offline UCI Engine"
-            _engineName.value = savedLabel
-            scope.launch {
-                val err = startOfflineEngine()
-                if (err != null) {
-                    _engineName.value = "Online Stockfish API (Offline fallback: $err)"
-                    _isEngineReady.value = true
-                }
+        publish("")
+        scope.launch { ensureOffline() }
+    }
+
+    // ------------------------------------------------------------------ status / settings
+
+    fun setMode(m: EngineMode) {
+        mode = m
+        prefs.edit().putString("mode", m.name).apply()
+        publish("")
+        if (m != EngineMode.ONLINE_ONLY) scope.launch { ensureOffline() }
+    }
+
+    fun currentMode(): EngineMode = mode
+
+    private fun publish(message: String) {
+        val off = uci?.takeIf { it.alive() }
+        val name = off?.name
+        val label = when {
+            mode == EngineMode.ONLINE_ONLY -> "Online Stockfish"
+            off != null && mode == EngineMode.OFFLINE_ONLY -> "$name (offline)"
+            off != null -> "$name (offline) + online"
+            mode == EngineMode.OFFLINE_ONLY -> "Built-in engine (no local Stockfish found)"
+            else -> "Online Stockfish + built-in engine"
+        }
+        _status.value = EngineStatus(label, off != null, name, mode, message)
+    }
+
+    private fun online(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    // ------------------------------------------------------------------ cache
+
+    private suspend fun cached(key: String, depth: Int, multiPv: Int): EngineEval? {
+        memory.get(key)?.let { if (it.depth >= depth && it.multiPv >= multiPv) return it }
+        val row = withContext(Dispatchers.IO) { runCatching { dao.find(key) }.getOrNull() } ?: return null
+        if (row.depth < depth || row.multiPv < multiPv) return null
+        val lines = EngineEval.parseLines(row.linesData)
+        if (lines.isEmpty()) return null
+        val e = EngineEval(key, row.scoreCp, row.mateIn, lines, row.depth, row.source, row.multiPv)
+        memory.put(key, e)
+        return e
+    }
+
+    private suspend fun store(fen: String, variant: String, e: EngineEval) {
+        val old = memory.get(e.positionKey)
+        if (old != null && (old.depth > e.depth || (old.depth == e.depth && old.multiPv >= e.multiPv))) return
+        memory.put(e.positionKey, e)
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching {
+                dao.put(
+                    AnalyzedPositionEntity(
+                        positionKey = e.positionKey, fen = fen, variant = variant,
+                        bestMove = e.bestMove, scoreCp = e.scoreCp, mateIn = e.mateIn,
+                        pvLine = e.pv.joinToString(" "), linesData = e.serializeLines(),
+                        depth = e.depth, multiPv = e.multiPv, source = e.source,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
             }
-        } else {
-            _engineName.value = "Online Stockfish API (Default)"
-            _isEngineReady.value = true
         }
     }
 
-    fun setBackendMode(mode: EngineBackendMode) {
-        _backendMode.value = mode
-        when (mode) {
-            EngineBackendMode.AUTO_ONLINE_FIRST -> {
-                if (!isOfflineProcessRunning()) {
-                    _engineName.value = if (engineBin.exists()) {
-                        (prefs.getString("engine_label", "Offline UCI") ?: "Offline UCI") + " + Online Stockfish"
-                    } else {
-                        "Online Stockfish API (Default)"
-                    }
-                    _isEngineReady.value = true
+    suspend fun cachedCount(): Int = withContext(Dispatchers.IO) { runCatching { dao.count() }.getOrDefault(0) }
+
+    suspend fun clearCache() {
+        memory.clear()
+        withContext(Dispatchers.IO) { runCatching { dao.clear() } }
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    /** Looks only at the caches; never starts a search. */
+    suspend fun peek(pos: ChessBoardController, depth: Int = 1, multiPv: Int = 1): EngineEval? =
+        cached(EngineEval.keyFor(pos.variant, pos.positionKey()), depth, multiPv)
+
+    /**
+     * Evaluates [pos] (White-POV scores). Cancels cleanly: if the caller's coroutine is cancelled the
+     * running search is stopped and no result is produced.
+     */
+    suspend fun analyze(
+        pos: ChessBoardController,
+        depth: Int = 12,
+        multiPv: Int = 3,
+        useCache: Boolean = true,
+        allowOnline: Boolean = true
+    ): EngineEval {
+        val key = EngineEval.keyFor(pos.variant, pos.positionKey())
+        val legal = pos.generateLegal()
+        pos.terminalResult(legal)?.let { return terminal(key, it) }
+        if (useCache) cached(key, depth, multiPv)?.let { return it.copy(fromCache = true) }
+
+        val fen = pos.toFen()
+        val whiteToMove = pos.activeColor == PieceColor.WHITE
+        val mpv = multiPv.coerceIn(1, maxOf(1, legal.size))
+
+        var result: EngineEval? = null
+        if (pos.variant.standardRules) {
+            if (mode != EngineMode.ONLINE_ONLY) {
+                val eng = ensureOffline()
+                if (eng != null) {
+                    result = eng.search(
+                        fen, whiteToMove, "go depth ${depth.coerceIn(1, 24)} movetime ${analysisCapMs(depth)}",
+                        mpv, emptyList(), 20_000, key, "Stockfish (offline)"
+                    )
                 }
             }
-            EngineBackendMode.FORCE_OFFLINE_UCI -> {
-                if (!isOfflineProcessRunning()) {
-                    if (engineBin.exists()) {
-                        scope.launch { startOfflineEngine() }
-                    } else {
-                        _isEngineReady.value = false
-                        _engineName.value = "Offline UCI Not Loaded"
-                    }
+            if (result == null && mode != EngineMode.OFFLINE_ONLY && allowOnline) {
+                result = onlineAnalyze(pos, fen, key, depth.coerceIn(1, 15))
+            }
+        }
+        val finalResult: EngineEval = result ?: builtInAnalyze(pos, key, depth, mpv)
+        store(fen, pos.variant.name, finalResult)
+        return finalResult
+    }
+
+    /** Engine move for playing at roughly [elo]. Returns UCI or null if the game is over. */
+    suspend fun chooseMove(pos: ChessBoardController, elo: Int, timeMs: Long): String? {
+        val legal = pos.generateLegal()
+        if (legal.isEmpty() || pos.terminalResult(legal) != null) return null
+        if (legal.size == 1) return legal[0].uci()
+        val key = EngineEval.keyFor(pos.variant, pos.positionKey())
+        val fen = pos.toFen()
+        val whiteToMove = pos.activeColor == PieceColor.WHITE
+
+        if (pos.variant.standardRules) {
+            // full-strength play may reuse a deep cached answer for an instant reply
+            if (elo >= 2300) {
+                val c = cached(key, 12, 1)
+                val mv = c?.bestMove
+                if (mv != null && pos.isLegalUci(mv)) return mv
+            }
+            if (mode != EngineMode.ONLINE_ONLY) {
+                val eng = ensureOffline()
+                if (eng != null) {
+                    val e = eng.search(
+                        fen, whiteToMove, "go movetime ${timeMs.coerceIn(100, 30_000)}", 1,
+                        eloOptions(elo), timeMs + 6_000, key, "Stockfish (offline)"
+                    )
+                    val mv = e?.bestMove
+                    if (mv != null && pos.isLegalUci(mv)) return mv
                 }
             }
+            if (mode != EngineMode.OFFLINE_ONLY) {
+                val d = when {
+                    elo < 1000 -> 1
+                    elo < 1300 -> 3
+                    elo < 1600 -> 6
+                    elo < 1900 -> 9
+                    elo < 2300 -> 12
+                    else -> 15
+                }
+                val e = onlineAnalyze(pos, fen, key, d)
+                val mv = e?.bestMove
+                if (mv != null && pos.isLegalUci(mv)) return mv
+            }
+        }
+        return withContext(Dispatchers.Default) {
+            val ctx = coroutineContext
+            SimpleEngine.chooseMove(pos, elo, timeMs.coerceIn(150, 5_000), shouldStop = { !ctx.isActive })
         }
     }
 
-    private fun isOfflineProcessRunning(): Boolean = process != null && _isEngineReady.value && process?.isAlive == true
+    private fun analysisCapMs(depth: Int): Long = when {
+        depth <= 10 -> 600
+        depth <= 14 -> 1500
+        else -> 4000
+    }
 
-    private class Candidate(val doc: DocumentFile, val machine: Int, val score: Int)
+    private fun terminal(key: String, r: GameResult): EngineEval {
+        val cp = when (r.winner) {
+            PieceColor.WHITE -> 10_000
+            PieceColor.BLACK -> -10_000
+            null -> 0
+        }
+        val mate = if (r.kind == GameResult.Kind.CHECKMATE) 0 else null
+        return EngineEval(key, cp, mate, emptyList(), 0, "Rules", 1)
+    }
 
+    // ------------------------------------------------------------------ built-in engine
+
+    private suspend fun builtInAnalyze(pos: ChessBoardController, key: String, depth: Int, mpv: Int): EngineEval =
+        withContext(Dispatchers.Default) {
+            val ctx = coroutineContext
+            val d = if (pos.variant.standardRules) depth.coerceIn(2, 5) else depth.coerceIn(2, 6)
+            val res = SimpleEngine.search(pos, d, 1_800, mpv, shouldStop = { !ctx.isActive })
+            val lines = res.lines.map { EngineLine(it.uci, it.scoreCp, it.mateIn, it.pv) }
+            val best = lines.firstOrNull()
+            EngineEval(key, best?.scoreCp ?: 0, best?.mateIn, lines, res.depth, "Built-in engine", mpv)
+        }
+
+    // ------------------------------------------------------------------ online engines
+
+    private suspend fun onlineAnalyze(pos: ChessBoardController, fen: String, key: String, depth: Int): EngineEval? {
+        if (System.currentTimeMillis() < onlineBackoffUntil) return null
+        if (!online()) return null
+        val r = withContext(Dispatchers.IO) { queryStockfishOnline(fen, depth) ?: queryChessApi(fen, depth) }
+        if (r == null) {
+            onlineFailures++
+            if (onlineFailures >= 2) onlineBackoffUntil = System.currentTimeMillis() + 60_000
+            return null
+        }
+        onlineFailures = 0
+        var cp = r.cp
+        var mate = r.mate
+        // Safety net: if an API reported from the other side's point of view, a huge material
+        // imbalance would disagree with the score. Flip in that (rare) case.
+        val material = SimpleEngine.evalWhite(pos)
+        val disagree = abs(material) >= 600 && abs(cp) >= 300 && (material > 0) != (cp > 0) && mate == null
+        if (disagree) cp = -cp
+        if (mate != null && abs(material) >= 600 && (material > 0) != (mate > 0)) mate = -mate
+
+        val line = EngineLine(r.best, cp, mate, r.pv.ifEmpty { listOf(r.best) })
+        return EngineEval(key, cp, mate, listOf(line), r.depth, r.source, 1)
+    }
+
+    private class OnlineResult(
+        val best: String, val cp: Int, val mate: Int?, val pv: List<String>, val depth: Int, val source: String
+    )
+
+    private val moveRegex = Regex("[a-h][1-8][a-h][1-8][qrbn]?")
+
+    private fun httpGet(url: String): String? {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 5000
+            conn.readTimeout = 9000
+            conn.setRequestProperty("User-Agent", "N64Speedchess-Android/2.0")
+            if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun queryStockfishOnline(fen: String, depth: Int): OnlineResult? {
+        val body = httpGet(
+            "https://stockfish.online/api/s/v2.php?fen=${URLEncoder.encode(fen, "UTF-8")}&depth=${depth.coerceIn(1, 15)}"
+        ) ?: return null
+        return try {
+            val j = JSONObject(body)
+            if (!j.optBoolean("success", false)) return null
+            val tokens = j.optString("bestmove", "").trim().split(Regex("\\s+"))
+            val best = (if (tokens.firstOrNull() == "bestmove") tokens.getOrNull(1) else tokens.firstOrNull()).orEmpty()
+            if (!moveRegex.matches(best)) return null
+            val cont = j.optString("continuation", "").trim().split(Regex("\\s+")).filter { moveRegex.matches(it) }
+            val mate = if (j.isNull("mate")) null else j.optString("mate", "").toIntOrNull()
+            val cp = if (j.isNull("evaluation")) 0 else (j.optDouble("evaluation", 0.0) * 100.0).toInt()
+            val score = if (mate != null && mate != 0) (if (mate > 0) 10_000 else -10_000) else cp
+            OnlineResult(best, score, mate?.takeIf { it != 0 }, if (cont.firstOrNull() == best) cont else listOf(best) + cont, depth, "Online Stockfish")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryChessApi(fen: String, depth: Int): OnlineResult? {
+        val conn = URL("https://chess-api.com/v1").openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 5000
+            conn.readTimeout = 9000
+            conn.setRequestProperty("Content-Type", "application/json")
+            val payload = JSONObject().apply { put("fen", fen); put("depth", depth.coerceIn(1, 14)) }.toString()
+            conn.outputStream.use { it.write(payload.toByteArray()) }
+            if (conn.responseCode !in 200..299) return null
+            val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val move = j.optString("move", "")
+            if (!moveRegex.matches(move)) return null
+            val mate = if (j.isNull("mate")) null else j.optString("mate", "").toIntOrNull()
+            val cp = (j.optDouble("eval", 0.0) * 100.0).toInt()
+            val arr = j.optJSONArray("continuationArr")
+            val pv = ArrayList<String>()
+            if (arr != null) for (i in 0 until arr.length()) pv.add(arr.optString(i))
+            val score = if (mate != null && mate != 0) (if (mate > 0) 10_000 else -10_000) else cp
+            OnlineResult(move, score, mate?.takeIf { it != 0 }, if (pv.firstOrNull() == move) pv else listOf(move) + pv, j.optInt("depth", depth), "Online Chess-API")
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // ------------------------------------------------------------------ local Stockfish (UCI)
+
+    private fun eloOptions(elo: Int): List<String> = when {
+        elo >= 3000 -> listOf("setoption name UCI_LimitStrength value false", "setoption name Skill Level value 20")
+        elo >= 1320 -> listOf("setoption name UCI_LimitStrength value true", "setoption name UCI_Elo value ${elo.coerceAtMost(3190)}")
+        else -> listOf("setoption name UCI_LimitStrength value false", "setoption name Skill Level value ${((elo - 600) / 140).coerceIn(0, 4)}")
+    }
+
+    private val fullStrength = listOf("setoption name UCI_LimitStrength value false", "setoption name Skill Level value 20")
+
+    private fun offlineBinary(): File? {
+        if (bundledBin.exists() && bundledBin.length() > 100_000) return bundledBin
+        if (installedBin.exists()) return installedBin
+        return null
+    }
+
+    /** Starts (or returns) the local engine; null if none is installed or it will not run. */
+    private suspend fun ensureOffline(): UciEngine? = uciStartMutex.withLock {
+        val running = uci
+        if (running != null && running.alive()) return@withLock running
+        val bin = offlineBinary()
+        if (bin == null) { publish(""); return@withLock null }
+        if (!bin.canExecute()) bin.setExecutable(true, true)
+        val e = UciEngine(bin, if (bin == installedBin) installedDir else null)
+        val err = e.start()
+        if (err != null) {
+            publish("Local engine failed: $err")
+            return@withLock null
+        }
+        uci = e
+        publish("")
+        e
+    }
+
+    private inner class UciEngine(val bin: File, val dir: File?) {
+        private var proc: Process? = null
+        private var writer: BufferedWriter? = null
+        private val lines = Channel<String>(Channel.UNLIMITED)
+        private val mutex = Mutex()
+        var name: String = "Stockfish"
+        private var limited = false
+
+        fun alive(): Boolean = proc?.isAlive == true
+
+        suspend fun start(): String? {
+            try {
+                val pb = ProcessBuilder(bin.absolutePath)
+                if (dir != null) pb.directory(dir)
+                pb.redirectErrorStream(true)
+                val p = pb.start()
+                proc = p
+                writer = BufferedWriter(OutputStreamWriter(p.outputStream))
+                scope.launch {
+                    try {
+                        InputStreamReader(p.inputStream).buffered().forEachLine { lines.trySend(it) }
+                    } catch (_: Exception) { }
+                    lines.close()
+                }
+            } catch (ex: Exception) {
+                val m = ex.message ?: "cannot start"
+                return if ("error=13" in m || "Permission denied" in m) "Android blocked running the engine" else m
+            }
+            send("uci")
+            val ok = withTimeoutOrNull(8_000) {
+                var found = false
+                while (!found) {
+                    val l = lines.receiveCatching().getOrNull() ?: break
+                    if (l.startsWith("id name ")) name = l.removePrefix("id name ").trim().split(" ").take(2).joinToString(" ")
+                    if (l == "uciok") found = true
+                }
+                found
+            } ?: false
+            if (!ok) { quit(); return "engine did not answer" }
+            val cores = Runtime.getRuntime().availableProcessors()
+            send("setoption name Threads value ${(cores - 1).coerceIn(1, 4)}")
+            send("setoption name Hash value 64")
+            send("isready")
+            if (!waitFor("readyok", 8_000)) { quit(); return "engine not ready" }
+            return null
+        }
+
+        private fun send(cmd: String) {
+            try { writer?.write(cmd); writer?.write("\n"); writer?.flush() } catch (_: Exception) { }
+        }
+
+        private suspend fun waitFor(prefix: String, timeoutMs: Long): Boolean =
+            withTimeoutOrNull(timeoutMs) {
+                var found = false
+                while (!found) {
+                    val l = lines.receiveCatching().getOrNull() ?: break
+                    if (l.startsWith(prefix)) found = true
+                }
+                found
+            } ?: false
+
+        suspend fun search(
+            fen: String, whiteToMove: Boolean, go: String, multiPv: Int, options: List<String>,
+            hardTimeoutMs: Long, key: String, source: String
+        ): EngineEval? = mutex.withLock {
+            if (!alive()) return@withLock null
+            while (lines.tryReceive().isSuccess) { /* drop stale output from an earlier search */ }
+            if (options.isNotEmpty()) {
+                options.forEach { send(it) }
+                limited = true
+            } else if (limited) {
+                fullStrength.forEach { send(it) }
+                limited = false
+            }
+            send("setoption name MultiPV value $multiPv")
+            send("position fen $fen")
+            send(go)
+            val acc = UciParser.Accumulator(whiteToMove)
+            try {
+                val finished = withTimeoutOrNull(hardTimeoutMs) {
+                    var done = false
+                    while (!done) {
+                        val l = lines.receiveCatching().getOrNull() ?: break
+                        acc.feed(l)
+                        if (l.startsWith("bestmove")) done = true
+                    }
+                    done
+                } ?: false
+                if (!finished) {
+                    send("stop")
+                    waitFor("bestmove", 2_000)
+                    if (acc.bestMove == null && !alive()) return@withLock null
+                }
+            } catch (ce: CancellationException) {
+                withContext(NonCancellable) {
+                    send("stop")
+                    waitFor("bestmove", 2_000)
+                }
+                throw ce
+            }
+            acc.toEval(key, source, multiPv)
+        }
+
+        fun quit() {
+            send("quit")
+            try { proc?.destroy() } catch (_: Exception) { }
+            proc = null
+            writer = null
+        }
+    }
+
+    // ------------------------------------------------------------------ installing an external engine
+
+    private class Candidate(val doc: DocumentFile, val score: Int)
+
+    /** Copies an Android ARM64 Stockfish (and optional .nnue files) from a folder the person picks. */
     suspend fun installFromFolder(treeUri: Uri): Result<String> = withContext(Dispatchers.IO) {
         try {
             try {
-                context.contentResolver.takePersistableUriPermission(
-                    treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+                context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) { }
-
             val root = DocumentFile.fromTreeUri(context, treeUri)
                 ?: return@withContext Result.failure(Exception("Cannot open that folder"))
-
-            val all = mutableListOf<DocumentFile>()
+            val all = ArrayList<DocumentFile>()
             collectFiles(root, 0, all)
-
             val nnues = all.filter { it.name?.endsWith(".nnue", ignoreCase = true) == true }
-            val deviceMachines = deviceMachines()
-
-            val candidates = mutableListOf<Candidate>()
+            val machines = deviceMachines()
+            val candidates = ArrayList<Candidate>()
             var wrongArch: String? = null
             for (f in all) {
-                val name = f.name ?: continue
-                val lower = name.lowercase()
+                val n = f.name ?: continue
+                val lower = n.lowercase()
                 if (f.length() < 100_000) continue
                 if (lower.endsWith(".nnue") || lower.endsWith(".txt") || lower.endsWith(".md") ||
-                    lower.endsWith(".zip") || lower.endsWith(".apk") || lower.endsWith(".so")
+                    lower.endsWith(".zip") || lower.endsWith(".apk") || lower.endsWith(".tar")
                 ) continue
                 val machine = readElfMachine(f.uri) ?: continue
-                if (machine !in deviceMachines) {
-                    wrongArch = name
-                    continue
-                }
+                if (machine !in machines) { wrongArch = n; continue }
                 var score = 0
                 if ("stockfish" in lower) score += 10
                 if ("dotprod" in lower) score -= 3
                 if ("armv8" in lower || "arm64" in lower) score += 1
-                candidates += Candidate(f, machine, score)
+                candidates.add(Candidate(f, score))
             }
-
             if (candidates.isEmpty()) {
-                val hint = if (wrongArch != null)
-                    "Found '$wrongArch' but it is built for a different CPU. Use the arm64 (armv8) Android build."
-                else
-                    "No engine executable found in that folder. Pick the folder that contains the Stockfish file."
+                val hint = if (wrongArch != null) "Found '$wrongArch' but it is built for a different CPU. Use the arm64 (armv8) Android build."
+                else "No engine executable found in that folder."
                 return@withContext Result.failure(Exception(hint))
             }
-
-            stopOfflineEngine()
-
-            engineDir.listFiles()?.forEach { it.delete() }
-            for (n in nnues) copyDoc(n, File(engineDir, n.name ?: "net.nnue"))
-
+            uci?.quit()
+            uci = null
+            installedDir.listFiles()?.forEach { it.delete() }
+            for (n in nnues) copyDoc(n, File(installedDir, n.name ?: "net.nnue"))
             var lastError = "Engine did not respond"
             for (c in candidates.sortedByDescending { it.score }) {
-                copyDoc(c.doc, engineBin)
-                if (!engineBin.setExecutable(true, true)) {
-                    Runtime.getRuntime().exec(arrayOf("chmod", "755", engineBin.absolutePath)).waitFor()
-                }
-                val err = startOfflineEngine()
+                copyDoc(c.doc, installedBin)
+                installedBin.setExecutable(true, true)
+                val e = UciEngine(installedBin, installedDir)
+                val err = e.start()
                 if (err == null) {
-                    val label = "${_engineName.value} (${c.doc.name})"
-                    prefs.edit()
-                        .putString("tree_uri", treeUri.toString())
-                        .putString("engine_label", label)
-                        .apply()
-                    return@withContext Result.success(
-                        label + if (nnues.isNotEmpty()) " + ${nnues.size} NNUE file(s)" else ""
-                    )
+                    uci = e
+                    publish("")
+                    return@withContext Result.success("${e.name} installed (${c.doc.name})")
                 }
                 lastError = "${c.doc.name}: $err"
-                stopOfflineEngine()
+                e.quit()
             }
+            publish("")
             Result.failure(Exception(lastError))
         } catch (e: Exception) {
             Result.failure(e)
@@ -238,11 +582,8 @@ class EngineManager(private val context: Context) {
 
     private fun collectFiles(dir: DocumentFile, depth: Int, out: MutableList<DocumentFile>) {
         for (child in dir.listFiles()) {
-            if (child.isDirectory) {
-                if (depth < 2) collectFiles(child, depth + 1, out)
-            } else if (child.isFile) {
-                out += child
-            }
+            if (child.isDirectory) { if (depth < 2) collectFiles(child, depth + 1, out) }
+            else if (child.isFile) out.add(child)
         }
     }
 
@@ -256,353 +597,25 @@ class EngineManager(private val context: Context) {
         context.contentResolver.openInputStream(uri)?.use { s ->
             val h = ByteArray(20)
             var n = 0
-            while (n < 20) {
-                val r = s.read(h, n, 20 - n)
-                if (r < 0) break
-                n += r
-            }
-            if (n == 20 && h[0] == 0x7F.toByte() && h[1] == 'E'.code.toByte() &&
-                h[2] == 'L'.code.toByte() && h[3] == 'F'.code.toByte()
-            ) (h[18].toInt() and 0xFF) or ((h[19].toInt() and 0xFF) shl 8) else null
+            while (n < 20) { val r = s.read(h, n, 20 - n); if (r < 0) break; n += r }
+            if (n == 20 && h[0] == 0x7F.toByte() && h[1] == 'E'.code.toByte() && h[2] == 'L'.code.toByte() && h[3] == 'F'.code.toByte())
+                (h[18].toInt() and 0xFF) or ((h[19].toInt() and 0xFF) shl 8) else null
         }
     } catch (_: Exception) { null }
 
     private fun deviceMachines(): Set<Int> {
-        val s = mutableSetOf<Int>()
+        val s = HashSet<Int>()
         for (abi in Build.SUPPORTED_ABIS) when (abi) {
-            "arm64-v8a" -> s += 183
-            "armeabi-v7a", "armeabi" -> s += 40
-            "x86_64" -> s += 62
-            "x86" -> s += 3
+            "arm64-v8a" -> s.add(183)
+            "armeabi-v7a", "armeabi" -> s.add(40)
+            "x86_64" -> s.add(62)
+            "x86" -> s.add(3)
         }
         return s
     }
 
-    suspend fun startOfflineEngine(): String? {
-        if (!engineBin.exists()) return "No offline engine installed"
-        stopOfflineEngine()
-        try {
-            val pb = ProcessBuilder(engineBin.absolutePath)
-            pb.directory(engineDir)
-            pb.redirectErrorStream(true)
-            val p = pb.start()
-            process = p
-            writer = BufferedWriter(OutputStreamWriter(p.outputStream))
-
-            readerJob = scope.launch {
-                try {
-                    val reader = BufferedReader(InputStreamReader(p.inputStream))
-                    while (isActive) {
-                        val line = reader.readLine() ?: break
-                        parseUciLine(line)
-                    }
-                } catch (_: Exception) { }
-                if (process === p) {
-                    _isEngineReady.value = (_backendMode.value == EngineBackendMode.AUTO_ONLINE_FIRST)
-                }
-            }
-            sendCommand("uci")
-            sendCommand("isready")
-            sendCommand("setoption name MultiPV value 5")
-            sendCommand("setoption name Threads value 2")
-        } catch (e: Exception) {
-            _isEngineReady.value = (_backendMode.value == EngineBackendMode.AUTO_ONLINE_FIRST)
-            val msg = e.message ?: "unknown error"
-            return if ("error=13" in msg || "Permission denied" in msg)
-                "Android blocked running the engine ($msg)"
-            else msg
-        }
-        val ok = withTimeoutOrNull(6_000) { _isEngineReady.first { it } }
-        return if (ok == true) null else "Offline engine did not answer"
-    }
-
-    /**
-     * Parse a single line of UCI output from the offline engine process.
-     * Handles "uciok", "readyok", "info ...", and "bestmove ...".
-     */
-    // Accumulator for MultiPV lines during a single search
-    private val multipvBuffer = sortedMapOf<Int, String>()
-    private var lastSearchDepth = 0
-
-    private fun parseUciLine(line: String) {
-        val trimmed = line.trim()
-        when {
-            trimmed == "uciok" || trimmed == "readyok" -> {
-                _isEngineReady.value = true
-                val label = prefs.getString("engine_label", "Offline UCI Engine") ?: "Offline UCI Engine"
-                _engineName.value = label
-            }
-            trimmed.startsWith("bestmove") -> {
-                val parts = trimmed.split(Regex("\\s+"))
-                val move = parts.getOrNull(1)?.takeIf { it != "(none)" }.orEmpty()
-                val current = _currentEval.value
-                val lines = if (multipvBuffer.isNotEmpty()) multipvBuffer.values.toList() else current.multipvLines
-                _currentEval.value = current.copy(
-                    bestMove = move.ifBlank { current.bestMove },
-                    pvLine = if (current.pvLine.isEmpty() && move.isNotEmpty()) listOf(move) else current.pvLine,
-                    multipvLines = lines,
-                    insight = EngineEval.buildInsight(current.scoreCp, current.mateIn, move.ifBlank { current.bestMove }),
-                    sourceLabel = "Offline UCI"
-                )
-                multipvBuffer.clear()
-            }
-            trimmed.startsWith("info") && (" score " in trimmed || " pv " in trimmed) -> {
-                var depth = 0
-                var scoreCp = 0
-                var mateIn: Int? = null
-                var multipvIndex = 1
-                var pv = emptyList<String>()
-                val tokens = trimmed.split(Regex("\\s+"))
-                var i = 0
-                while (i < tokens.size) {
-                    when (tokens[i]) {
-                        "depth" -> depth = tokens.getOrNull(i + 1)?.toIntOrNull() ?: depth
-                        "multipv" -> multipvIndex = tokens.getOrNull(i + 1)?.toIntOrNull() ?: 1
-                        "score" -> {
-                            val kind = tokens.getOrNull(i + 1)
-                            val value = tokens.getOrNull(i + 2)?.toIntOrNull()
-                            if (kind == "cp" && value != null) {
-                                scoreCp = value
-                                mateIn = null
-                            } else if (kind == "mate" && value != null) {
-                                mateIn = value
-                                scoreCp = if (value > 0) 10000 else -10000
-                            }
-                        }
-                        "pv" -> {
-                            pv = tokens.drop(i + 1).filter { it.matches(Regex("[a-h][1-8][a-h][1-8][qrbn]?")) }
-                            i = tokens.size
-                            continue
-                        }
-                    }
-                    i++
-                }
-                if (depth > 0) lastSearchDepth = depth
-                if (pv.isNotEmpty()) {
-                    val scoreLabel = when {
-                        mateIn != null -> "M${kotlin.math.abs(mateIn)}"
-                        else -> String.format("%+.2f", scoreCp / 100.0)
-                    }
-                    val lineStr = "$multipvIndex. ${pv.first()}  ($scoreLabel  d$depth)"
-                    multipvBuffer[multipvIndex] = lineStr
-
-                    // Primary line (multipv 1) drives the main eval
-                    if (multipvIndex == 1) {
-                        _currentEval.value = EngineEval(
-                            depth = depth,
-                            scoreCp = scoreCp,
-                            mateIn = mateIn,
-                            bestMove = pv.first(),
-                            pvLine = pv,
-                            multipvLines = multipvBuffer.values.toList(),
-                            insight = EngineEval.buildInsight(scoreCp, mateIn, pv.first()),
-                            sourceLabel = "Offline UCI"
-                        )
-                    } else {
-                        val cur = _currentEval.value
-                        _currentEval.value = cur.copy(multipvLines = multipvBuffer.values.toList())
-                    }
-                } else if (depth > 0 || scoreCp != 0 || mateIn != null) {
-                    val current = _currentEval.value
-                    _currentEval.value = current.copy(
-                        depth = if (depth > 0) depth else current.depth,
-                        scoreCp = scoreCp,
-                        mateIn = mateIn,
-                        insight = EngineEval.buildInsight(scoreCp, mateIn, current.bestMove),
-                        sourceLabel = "Offline UCI"
-                    )
-                }
-            }
-        }
-    }
-
-    fun sendCommand(cmd: String) {
-        val w = writer ?: return
-        scope.launch(writeDispatcher) {
-            try {
-                w.write(cmd)
-                w.newLine()
-                w.flush()
-            } catch (_: Exception) { }
-        }
-    }
-
-    fun setEloStrength(elo: Int) {
-        currentEloTarget = elo.coerceIn(600, 3190)
-        if (isOfflineProcessRunning()) {
-            if (currentEloTarget >= 1320) {
-                sendCommand("setoption name UCI_LimitStrength value true")
-                sendCommand("setoption name UCI_Elo value $currentEloTarget")
-            } else {
-                val skill = ((currentEloTarget - 600) * 10 / 720).coerceIn(0, 9)
-                sendCommand("setoption name UCI_LimitStrength value false")
-                sendCommand("setoption name Skill Level value $skill")
-            }
-        }
-    }
-
-    fun analyzeFen(fen: String, depth: Int = 12) {
-        multipvBuffer.clear()
-        expectedFen = fen
-        val gen = searchGeneration.incrementAndGet()
-        cachedEval(fen)?.let { cached ->
-            if (cached.depth >= depth - 2) {
-                publishEval(fen, gen, cached)
-                return
-            }
-        }
-        if (isOfflineProcessRunning()) {
-            sendCommand("stop")
-            sendCommand("setoption name MultiPV value 5")
-            sendCommand("position fen $fen")
-            sendCommand("go depth ${depth.coerceIn(6, 22)}")
-            return
-        }
-        queryOnlineStockfish(fen, depth.coerceIn(4, 15), gen)
-    }
-
-    fun requestBestMove(fen: String, moveTimeMs: Int = 800) {
-        multipvBuffer.clear()
-        expectedFen = fen
-        val gen = searchGeneration.incrementAndGet()
-        if (isOfflineProcessRunning()) {
-            sendCommand("stop")
-            sendCommand("setoption name MultiPV value 3")
-            sendCommand("position fen $fen")
-            sendCommand("go movetime ${moveTimeMs.coerceIn(100, 30_000)}")
-            return
-        }
-        val targetDepth = when {
-            currentEloTarget < 1000 -> 4
-            currentEloTarget < 1400 -> 7
-            currentEloTarget < 1900 -> 10
-            else -> 13
-        }
-        queryOnlineStockfish(fen, targetDepth, gen)
-    }
-
-    private fun queryOnlineStockfish(fen: String, depth: Int, gen: Int = searchGeneration.get()) {
-        onlineJob?.cancel()
-        // Keep previous eval visible until a fresh one arrives (avoids blank flicker)
-        onlineJob = scope.launch {
-            try {
-                val encodedFen = URLEncoder.encode(fen, "UTF-8")
-                val urlStr = "https://stockfish.online/api/s/v2.php?fen=$encodedFen&depth=$depth"
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 12000
-                    readTimeout = 15000
-                    setRequestProperty("User-Agent", "N64Speedchess-Android/1.1")
-                }
-
-                if (conn.responseCode in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    if (json.optBoolean("success", false)) {
-                        val rawBest = json.optString("bestmove", "")
-                        // stockfish.online returns e.g. "bestmove e2e4 ponder e7e5"
-                        val bestMove = rawBest.removePrefix("bestmove ").trim().split(" ").firstOrNull().orEmpty()
-                        val continuation = json.optString("continuation", "")
-                            .trim().split(" ").filter { it.isNotBlank() }
-                        val mateVal = if (!json.isNull("mate")) json.optInt("mate") else null
-                        val evalPawns = json.optDouble("evaluation", 0.0)
-                        val scoreCp = (evalPawns * 100.0).toInt()
-                        val reportedDepth = json.optInt("depth", depth)
-
-                        _isEngineReady.value = true
-                        if (gen != searchGeneration.get()) return@launch
-                        val pv = if (continuation.isNotEmpty()) continuation else listOfNotNull(bestMove.ifEmpty { null })
-                        val scoreLabel = when {
-                            mateVal != null -> "M${kotlin.math.abs(mateVal)}"
-                            else -> String.format("%+.2f", scoreCp / 100.0)
-                        }
-                        publishEval(fen, gen, EngineEval(
-                            depth = reportedDepth,
-                            scoreCp = scoreCp,
-                            mateIn = mateVal,
-                            bestMove = bestMove,
-                            pvLine = pv,
-                            multipvLines = if (bestMove.isNotBlank())
-                                listOf("1. $bestMove  ($scoreLabel  d$reportedDepth)") +
-                                    pv.drop(1).take(4).mapIndexed { i, m -> "${i + 2}. $m" }
-                            else emptyList(),
-                            insight = EngineEval.buildInsight(scoreCp, mateVal, bestMove),
-                            sourceLabel = "Online Stockfish"
-                        ))
-                        conn.disconnect()
-                        return@launch
-                    }
-                }
-                conn.disconnect()
-            } catch (_: Exception) { }
-
-            // Fallback REST endpoint if primary returns non-200 or network hiccups
-            try {
-                val postUrl = URL("https://chess-api.com/v1")
-                val conn = (postUrl.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 12000
-                    readTimeout = 15000
-                    setRequestProperty("Content-Type", "application/json")
-                }
-                val payload = JSONObject().apply {
-                    put("fen", fen)
-                    put("depth", depth.coerceAtMost(14))
-                }.toString()
-                conn.outputStream.use { it.write(payload.toByteArray()) }
-
-                if (conn.responseCode in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    val move = json.optString("move", "")
-                    val cp = (json.optDouble("eval", 0.0) * 100.0).toInt()
-                    val mate = if (!json.isNull("mate")) json.optInt("mate") else null
-                    val contJson = json.optJSONArray("continuationArr")
-                    val pv = mutableListOf<String>()
-                    if (contJson != null) {
-                        for (i in 0 until contJson.length()) {
-                            pv.add(contJson.optString(i))
-                        }
-                    }
-                    _isEngineReady.value = true
-                    if (gen != searchGeneration.get()) return@launch
-                    val finalPv = if (pv.isNotEmpty()) pv else listOfNotNull(move.ifEmpty { null })
-                    val scoreLabel = when {
-                        mate != null -> "M${kotlin.math.abs(mate)}"
-                        else -> String.format("%+.2f", cp / 100.0)
-                    }
-                    val d = json.optInt("depth", depth)
-                    publishEval(fen, gen, EngineEval(
-                        depth = d,
-                        scoreCp = cp,
-                        mateIn = mate,
-                        bestMove = move,
-                        pvLine = finalPv,
-                        multipvLines = if (move.isNotBlank())
-                            listOf("1. $move  ($scoreLabel  d$d)") +
-                                finalPv.drop(1).take(4).mapIndexed { i, m -> "${i + 2}. $m" }
-                        else emptyList(),
-                        insight = EngineEval.buildInsight(cp, mate, move),
-                        sourceLabel = "Online Chess-API"
-                    ))
-                }
-                conn.disconnect()
-            } catch (_: Exception) { }
-        }
-    }
-
-    fun stopOfflineEngine() {
-        readerJob?.cancel()
-        try {
-            writer?.write("quit\n")
-            writer?.flush()
-        } catch (_: Exception) { }
-        try { process?.destroy() } catch (_: Exception) { }
-        process = null
-        writer = null
-        if (_backendMode.value == EngineBackendMode.FORCE_OFFLINE_UCI) {
-            _isEngineReady.value = false
-        }
+    fun close() {
+        uci?.quit()
+        uci = null
     }
 }

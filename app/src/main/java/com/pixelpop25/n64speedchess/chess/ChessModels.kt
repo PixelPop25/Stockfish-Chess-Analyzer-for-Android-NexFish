@@ -27,18 +27,6 @@ class ChessPiece private constructor(val type: PieceType, val color: PieceColor)
     /** FEN letter: upper-case = White, lower-case = Black. */
     fun fenChar(): Char = if (color == PieceColor.WHITE) type.symbol else type.symbol.lowercaseChar()
 
-    fun unicodeSymbol(): String {
-        val white = color == PieceColor.WHITE
-        return when (type) {
-            PieceType.KING -> if (white) "♔" else "♚"
-            PieceType.QUEEN -> if (white) "♕" else "♛"
-            PieceType.ROOK -> if (white) "♖" else "♜"
-            PieceType.BISHOP -> if (white) "♗" else "♝"
-            PieceType.KNIGHT -> if (white) "♘" else "♞"
-            PieceType.PAWN -> if (white) "♙" else "♟"
-        }
-    }
-
     override fun toString(): String = "${color.name.first()}${type.symbol}"
 
     companion object {

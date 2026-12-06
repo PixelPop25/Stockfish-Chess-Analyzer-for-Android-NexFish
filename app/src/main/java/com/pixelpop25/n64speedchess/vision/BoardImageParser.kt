@@ -18,9 +18,12 @@ class Raster(val w: Int, val h: Int, val px: IntArray) {
 class PieceFeatures(
     val aspect: Float,        // bbox width / height
     val heightFrac: Float,    // bbox height / cell height
-    val widthFrac: Float,     // bbox width / cell width
+    val asym: Float,          // left/right asymmetry 0..1 (knights are high, rooks/pawns ~0)
     val grid: ByteArray       // GRID*GRID coverage 0..255 of the bbox-normalised silhouette
-)
+) {
+    /** Height relative to the tallest piece of the same set / board (theme-independent size cue). */
+    var relHeight: Float = 1f
+}
 
 class PieceTemplate(val type: Char, val f: PieceFeatures)
 
@@ -33,8 +36,8 @@ class TemplateSet(val templates: List<PieceTemplate>) {
         for (t in templates) {
             out.write(t.type.code)
             out.write((t.f.aspect * 100f).toInt().coerceIn(0, 255))
-            out.write((t.f.heightFrac * 100f).toInt().coerceIn(0, 255))
-            out.write((t.f.widthFrac * 100f).toInt().coerceIn(0, 255))
+            out.write((t.f.relHeight * 100f).toInt().coerceIn(0, 255))
+            out.write((t.f.asym * 100f).toInt().coerceIn(0, 255))
             out.write(t.f.grid)
         }
         return out.toByteArray()
@@ -50,11 +53,11 @@ class TemplateSet(val templates: List<PieceTemplate>) {
             repeat(n) {
                 val type = (b[p].toInt() and 0xFF).toChar()
                 val asp = (b[p + 1].toInt() and 0xFF) / 100f
-                val hf = (b[p + 2].toInt() and 0xFF) / 100f
-                val wf = (b[p + 3].toInt() and 0xFF) / 100f
+                val rel = (b[p + 2].toInt() and 0xFF) / 100f
+                val asy = (b[p + 3].toInt() and 0xFF) / 100f
                 val grid = b.copyOfRange(p + 4, p + 4 + g)
                 p += 4 + g
-                list.add(PieceTemplate(type, PieceFeatures(asp, hf, wf, grid)))
+                list.add(PieceTemplate(type, PieceFeatures(asp, rel, asy, grid).also { it.relHeight = rel }))
             }
             return TemplateSet(list)
         }
@@ -99,8 +102,8 @@ object BoardImageParser {
     const val GRID = 16
     private const val MASK_THRESHOLD = 54          // sum of |dR|+|dG|+|dB| against the square colour
     private const val W_ASPECT = 0.9f
-    private const val W_HEIGHT = 0.5f
-    private const val W_WIDTH = 0.0f
+    private const val W_REL = 1.1f
+    private const val W_ASYM = 1.2f
 
     // ---------------------------------------------------------------- board detection
 
@@ -186,62 +189,106 @@ object BoardImageParser {
     private fun patchMean(ii: Integral, x: Double, y: Double, p: Double): Double =
         ii.mean(x.toInt(), y.toInt(), (x + p).toInt().coerceAtLeast(x.toInt() + 1), (y + p).toInt().coerceAtLeast(y.toInt() + 1))
 
+    /** Luma jumps across the 7 interior vertical grid lines (peaks when x/size are exactly right). */
+    private fun vLines(lum: IntArray, w: Int, h: Int, x: Int, y: Int, size: Int): Double {
+        var total = 0L
+        val yEnd = min(y + size, h)
+        for (k in 1..7) {
+            val gx = x + (k * size + 4) / 8
+            if (gx < 1 || gx >= w) return 0.0
+            for (t in y until yEnd) total += abs(lum[t * w + gx] - lum[t * w + gx - 1])
+        }
+        return total.toDouble() / size
+    }
+
+    private fun hLines(lum: IntArray, w: Int, h: Int, x: Int, y: Int, size: Int): Double {
+        var total = 0L
+        val xEnd = min(x + size, w)
+        for (k in 1..7) {
+            val gy = y + (k * size + 4) / 8
+            if (gy < 1 || gy >= h) return 0.0
+            for (t in x until xEnd) total += abs(lum[gy * w + t] - lum[(gy - 1) * w + t])
+        }
+        return total.toDouble() / size
+    }
+
+    private class Cand(val score: Double, val x: Int, val y: Int, val s: Int)
+
     /** Returns (x, y, size) in image pixels, or null if no checkerboard-like square was found. */
     fun detectBoard(img: Raster): IntArray? {
         val (small, f) = downscale(img, 420)
         val ii = Integral(small.w, small.h, small.v)
         val minSide = min(small.w, small.h)
-        var best = 0.0
-        var bx = -1; var by = -1; var bs = -1
-        var s = (minSide * 0.35).toInt()
         val step = max(2, minSide / 90)
+        val cands = ArrayList<Cand>()
+        var best = 0.0
+        var s = (minSide * 0.35).toInt()
         while (s <= minSide) {
             var y = 0
             while (y + s <= small.h) {
                 var x = 0
                 while (x + s <= small.w) {
                     val sc = checkerScore(ii, x, y, s)
-                    if (sc > best) { best = sc; bx = x; by = y; bs = s }
+                    if (sc > 0.0) {
+                        cands.add(Cand(sc, x, y, s))
+                        if (sc > best) best = sc
+                    }
                     x += step
                 }
                 y += step
             }
             s += step
         }
-        if (bs < 0 || best < 4.0) return null
-        // refine on the downscaled grid, then map to full resolution
-        var rx = bx; var ry = by; var rs = bs
-        var rbest = best
-        for (ds in -step..step) for (dy in -step..step) for (dx in -step..step) {
-            val ns = bs + ds
-            val nx = bx + dx
-            val ny = by + dy
-            if (nx < 0 || ny < 0 || nx + ns > small.w || ny + ns > small.h) continue
-            val sc = checkerScore(ii, nx, ny, ns)
-            if (sc > rbest) { rbest = sc; rx = nx; ry = ny; rs = ns }
+        if (cands.isEmpty() || best < 1.5) return null
+
+        // greedy non-maximum suppression -> a handful of distinct coarse candidates
+        cands.sortByDescending { it.score }
+        val picked = ArrayList<Cand>()
+        for (c in cands) {
+            if (c.score < best * 0.35 || picked.size >= 6) break
+            if (picked.none { abs(it.x - c.x) <= step * 3 && abs(it.y - c.y) <= step * 3 && abs(it.s - c.s) <= step * 3 }) picked.add(c)
         }
-        // full-resolution refinement of edges
-        val full = Integral(img.w, img.h, IntArray(img.w * img.h) { img.luma(it) })
-        var fx = rx * f; var fy = ry * f; var fs = rs * f
-        var fbest = checkerScore(full, fx, fy, fs)
-        var stepPx = f
-        while (stepPx >= 1) {
-            var improved = true
-            while (improved) {
-                improved = false
-                for (ds in intArrayOf(-stepPx, 0, stepPx)) for (dy in intArrayOf(-stepPx, 0, stepPx)) for (dx in intArrayOf(-stepPx, 0, stepPx)) {
-                    if (ds == 0 && dy == 0 && dx == 0) continue
-                    val ns = fs + ds
-                    val nx = fx + dx
-                    val ny = fy + dy
-                    if (nx < 0 || ny < 0 || nx + ns > img.w || ny + ns > img.h) continue
-                    val sc = checkerScore(full, nx, ny, ns)
-                    if (sc > fbest + 1e-9) { fbest = sc; fx = nx; fy = ny; fs = ns; improved = true }
-                }
+
+        val lum = IntArray(img.w * img.h) { img.luma(it) }
+        val full = Integral(img.w, img.h, lum)
+        var bestRect: IntArray? = null
+        var bestTotal = -1.0
+        for (c in picked) {
+            val r = refine(lum, img.w, img.h, c.x * f, c.y * f, c.s * f, max(6, 2 * step * f)) ?: continue
+            if (checkerScore(full, r[0], r[1], r[2]) <= 0.0) continue
+            val total = r[3].toDouble()
+            if (total > bestTotal) { bestTotal = total; bestRect = intArrayOf(r[0], r[1], r[2]) }
+        }
+        return bestRect
+    }
+
+    /** Exhaustive local search around (cx,cy,cs) for the grid position/size with the sharpest square edges. */
+    private fun refine(lum: IntArray, w: Int, h: Int, cx: Int, cy: Int, cs: Int, radius: Int): IntArray? {
+        var fx = cx; var fy = cy; var fs = cs
+        var bestTotal = -1.0
+        for (ds in -radius..radius) {
+            val sz = cs + ds
+            if (sz < 64 || sz > min(w, h)) continue
+            var bv = -1.0; var bxv = cx
+            for (dx in -radius..radius) {
+                val xx = cx + dx
+                if (xx < 0 || xx + sz > w) continue
+                val v = vLines(lum, w, h, xx, cy.coerceIn(0, h - 1), sz)
+                if (v > bv) { bv = v; bxv = xx }
             }
-            stepPx /= 2
+            var bh = -1.0; var byh = cy
+            for (dy in -radius..radius) {
+                val yy = cy + dy
+                if (yy < 0 || yy + sz > h) continue
+                val v = hLines(lum, w, h, bxv.coerceIn(0, w - 1), yy, sz)
+                if (v > bh) { bh = v; byh = yy }
+            }
+            if (bv < 0 || bh < 0) continue
+            val total = bv + bh
+            if (total > bestTotal) { bestTotal = total; fx = bxv; fy = byh; fs = sz }
         }
-        return intArrayOf(fx, fy, fs)
+        if (bestTotal < 0) return null
+        return intArrayOf(fx, fy, fs, bestTotal.toInt())
     }
 
     // ---------------------------------------------------------------- cell analysis
@@ -276,7 +323,9 @@ object BoardImageParser {
 
         // --- foreground mask (differs from the square colour)
         val mask = BooleanArray(cw * ch)
+        val ring = max(2, (min(cw, ch) * 0.035f).toInt())
         for (yy in 0 until ch) for (xx in 0 until cw) {
+            if (xx < ring || yy < ring || xx >= cw - ring || yy >= ch - ring) continue
             val ix = x0 + xx; val iy = y0 + yy
             if (ix !in 0 until img.w || iy !in 0 until img.h) continue
             val i = iy * img.w + ix
@@ -343,8 +392,8 @@ object BoardImageParser {
             lumas[k++] = img.luma(iy * img.w + ix)
         }
         java.util.Arrays.sort(lumas, 0, k)
-        val medianLuma = if (k > 0) lumas[k / 2] else 0
-        val white = medianLuma >= 128
+        val pLuma = if (k > 0) lumas[(k * 65) / 100] else 0
+        val white = pLuma >= 135
 
         // --- bbox-normalised GRIDxGRID coverage
         val grid = ByteArray(GRID * GRID)
@@ -360,7 +409,12 @@ object BoardImageParser {
             }
             grid[gy * GRID + gx] = if (tot == 0) 0 else ((on * 255) / tot).toByte()
         }
-        val f = PieceFeatures(bw.toFloat() / bh.toFloat(), bh.toFloat() / ch, bw.toFloat() / cw, grid)
+        var asymSum = 0L
+        for (gy in 0 until GRID) for (gx in 0 until GRID / 2) {
+            asymSum += abs((grid[gy * GRID + gx].toInt() and 0xFF) - (grid[gy * GRID + (GRID - 1 - gx)].toInt() and 0xFF))
+        }
+        val asym = asymSum.toFloat() / (GRID * (GRID / 2) * 255f)
+        val f = PieceFeatures(bw.toFloat() / bh.toFloat(), bh.toFloat() / ch, asym, grid)
         return CellShape(f, white)
     }
 
@@ -368,24 +422,12 @@ object BoardImageParser {
         var s = 0L
         for (i in a.grid.indices) s += abs((a.grid[i].toInt() and 0xFF) - (b.grid[i].toInt() and 0xFF))
         val g = s.toFloat() / (a.grid.size * 255f)
-        return g + W_ASPECT * abs(a.aspect - b.aspect) + W_HEIGHT * abs(a.heightFrac - b.heightFrac) +
-            W_WIDTH * abs(a.widthFrac - b.widthFrac)
+        return g + W_ASPECT * abs(a.aspect - b.aspect) + W_REL * abs(a.relHeight - b.relHeight) +
+            W_ASYM * abs(a.asym - b.asym)
     }
 
     /** Picks the best piece type letter ('K','Q','R','B','N','P') and a 0..1 certainty. */
     fun classify(f: PieceFeatures, templates: TemplateSet): Pair<Char, Float> {
-        if (templates.templates.isEmpty()) {
-            // No templates: guess pawn vs tall piece by height fraction only
-            val type = when {
-                f.heightFrac > 0.82f && f.aspect < 0.85f -> 'K'
-                f.heightFrac > 0.78f -> 'Q'
-                f.heightFrac > 0.70f && f.aspect > 0.9f -> 'R'
-                f.heightFrac > 0.68f && f.aspect < 0.75f -> 'N'
-                f.heightFrac > 0.68f -> 'B'
-                else -> 'P'
-            }
-            return type to 0.25f
-        }
         val bestPerType = HashMap<Char, Float>()
         for (t in templates.templates) {
             val d = distance(f, t.f)
@@ -408,17 +450,25 @@ object BoardImageParser {
             intArrayOf((img.w - s) / 2, (img.h - s) / 2, s)
         }
         val cells = Array(8) { CharArray(8) { ' ' } }
-        var certaintySum = 0f
-        var n = 0
         val size = rect[2]
+        val shapes = arrayOfNulls<CellShape>(64)
+        var maxH = 0f
         for (r in 0..7) for (c in 0..7) {
             val x0 = rect[0] + c * size / 8
             val x1 = rect[0] + (c + 1) * size / 8
             val y0 = rect[1] + r * size / 8
             val y1 = rect[1] + (r + 1) * size / 8
-            val shape = analyseCell(img, x0, y0, x1 - x0, y1 - y0) ?: continue
-            val (type, cert) = classify(shape.features, templates)
-            cells[r][c] = if (shape.white) type else type.lowercaseChar()
+            val sh = analyseCell(img, x0, y0, x1 - x0, y1 - y0) ?: continue
+            shapes[r * 8 + c] = sh
+            if (sh.features.heightFrac > maxH) maxH = sh.features.heightFrac
+        }
+        var certaintySum = 0f
+        var n = 0
+        for (i in 0 until 64) {
+            val sh = shapes[i] ?: continue
+            sh.features.relHeight = if (maxH > 0f) (sh.features.heightFrac / maxH).coerceAtMost(1f) else 1f
+            val (type, cert) = classify(sh.features, templates)
+            cells[i / 8][i % 8] = if (sh.white) type else type.lowercaseChar()
             certaintySum += cert
             n++
         }

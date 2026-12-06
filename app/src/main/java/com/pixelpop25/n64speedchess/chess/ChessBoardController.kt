@@ -790,11 +790,11 @@ class ChessBoardController(
     private fun refreshStatus() {
         isInCheck = inCheck(activeColor)
         val legal = generateLegal(activeColor)
-        result = computeResult(legal)
+        result = computeResult(legal, isInCheck)
     }
 
     /** Game result for the current position given its [legal] moves (used by the search; no side effects). */
-    fun terminalResult(legal: List<Move>): GameResult? = computeResult(legal)
+    fun terminalResult(legal: List<Move>): GameResult? = computeResult(legal, inCheck(activeColor))
 
     private fun countPieces(color: PieceColor): Int {
         var n = 0
@@ -802,7 +802,7 @@ class ChessBoardController(
         return n
     }
 
-    private fun computeResult(legal: List<Move>): GameResult? {
+    private fun computeResult(legal: List<Move>, inChk: Boolean): GameResult? {
         val wk = findKing(PieceColor.WHITE)
         val bk = findKing(PieceColor.BLACK)
         val noMoves = legal.isEmpty()
@@ -849,7 +849,7 @@ class ChessBoardController(
         }
 
         if (noMoves) {
-            return if (isInCheck) {
+            return if (inChk) {
                 win(justMoved, "${colName(justMoved)} wins by checkmate", GameResult.Kind.CHECKMATE)
             } else {
                 GameResult(GameResult.Kind.STALEMATE, null, "Draw by stalemate")
