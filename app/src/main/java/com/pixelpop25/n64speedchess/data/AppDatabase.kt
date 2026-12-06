@@ -26,12 +26,20 @@ data class OpeningProgress(
     val xpEarned: Int = 0
 )
 
-/**
- * Persistent engine result for one position. [positionKey] = "<VARIANT>|<board turn castling ep>".
- * [fen] / [bestMove] / [scoreCp] / [mateIn] / [pvLine] / [depth] are the fields from the v2.0 spec;
- * [linesData] keeps every MultiPV line so suggestions also come back instantly.
- * Scores are White's point of view.
- */
+/** Cached external puzzle, retained locally so Academy can serve puzzles offline. */
+@Entity(tableName = "cached_puzzles")
+data class CachedPuzzleEntity(
+    @PrimaryKey val id: String,
+    val fen: String,
+    val theme: String,
+    val goal: String,
+    val mateIn: Int,
+    val acceptCsv: String,
+    val source: String,
+    val updatedAt: Long
+)
+
+/** Persistent engine result for one position. Scores are White-centric centipawns. */
 @Entity(tableName = "analyzed_positions")
 data class AnalyzedPositionEntity(
     @PrimaryKey val positionKey: String,
@@ -55,7 +63,7 @@ data class GameReviewEntity(
     val variant: String,
     val whiteAccuracy: Double,
     val blackAccuracy: Double,
-    val playedAs: String,      // "WHITE", "BLACK" or "BOTH"
+    val playedAs: String,
     val result: String,
     val moves: Int,
     val createdAt: Long
@@ -95,6 +103,24 @@ interface ChessDao {
 }
 
 @Dao
+interface PuzzleDao {
+    @Query("SELECT COUNT(*) FROM cached_puzzles")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(puzzle: CachedPuzzleEntity)
+
+    @Query("SELECT * FROM cached_puzzles ORDER BY RANDOM() LIMIT 1")
+    suspend fun random(): CachedPuzzleEntity?
+
+    @Query("SELECT id FROM cached_puzzles ORDER BY updatedAt DESC, id ASC")
+    suspend fun allIds(): List<String>
+
+    @Query("SELECT * FROM cached_puzzles WHERE id = :id LIMIT 1")
+    suspend fun byId(id: String): CachedPuzzleEntity?
+}
+
+@Dao
 interface AnalysisDao {
     @Query("SELECT * FROM analyzed_positions WHERE positionKey = :key LIMIT 1")
     suspend fun find(key: String): AnalyzedPositionEntity?
@@ -108,25 +134,23 @@ interface AnalysisDao {
     @Query("DELETE FROM analyzed_positions")
     suspend fun clear()
 
-    /** Keeps the table from growing without bound: drop the oldest rows beyond [keep]. */
     @Query("DELETE FROM analyzed_positions WHERE positionKey IN (SELECT positionKey FROM analyzed_positions ORDER BY updatedAt DESC LIMIT -1 OFFSET :keep)")
     suspend fun trim(keep: Int)
 }
 
 @Database(
-    entities = [UserProfile::class, OpeningProgress::class, AnalyzedPositionEntity::class, GameReviewEntity::class],
-    version = 2,
+    entities = [UserProfile::class, OpeningProgress::class, CachedPuzzleEntity::class, AnalyzedPositionEntity::class, GameReviewEntity::class],
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chessDao(): ChessDao
+    abstract fun puzzleDao(): PuzzleDao
     abstract fun analysisDao(): AnalysisDao
 
     companion object {
-        @Volatile
-        private var INSTANCE: AppDatabase? = null
+        @Volatile private var INSTANCE: AppDatabase? = null
 
-        /** v1 -> v2: adds the position cache and game review tables, keeping profiles and opening progress. */
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -147,19 +171,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        fun getDatabase(context: Context): AppDatabase {
-            return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "n64_speedchess_db"
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_puzzles` (" +
+                        "`id` TEXT NOT NULL, `fen` TEXT NOT NULL, `theme` TEXT NOT NULL, " +
+                        "`goal` TEXT NOT NULL, `mateIn` INTEGER NOT NULL, `acceptCsv` TEXT NOT NULL, " +
+                        "`source` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
                 )
-                    .addMigrations(MIGRATION_1_2)
-                    .fallbackToDestructiveMigration()
-                    .build()
-                INSTANCE = instance
-                instance
             }
+        }
+
+        fun getDatabase(context: Context): AppDatabase = INSTANCE ?: synchronized(this) {
+            val instance = Room.databaseBuilder(
+                context.applicationContext,
+                AppDatabase::class.java,
+                "n64_speedchess_db"
+            )
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .fallbackToDestructiveMigration()
+                .build()
+            INSTANCE = instance
+            instance
         }
     }
 }
