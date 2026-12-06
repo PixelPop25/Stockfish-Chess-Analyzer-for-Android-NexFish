@@ -16,8 +16,6 @@ data class ChessPuzzle(
     val accept: List<String> = emptyList()
 ) {
     val playerColor: PieceColor get() = if (fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
-    /** First-line solution moves (UCI). Used by UI for Hint / Solve. */
-    val solutionUci: List<String> get() = accept
 }
 
 sealed class PuzzleVerdict {

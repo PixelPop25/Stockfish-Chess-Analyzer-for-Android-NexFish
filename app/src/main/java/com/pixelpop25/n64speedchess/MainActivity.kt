@@ -8,9 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,40 +20,39 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pixelpop25.n64speedchess.audio.Feedback
 import com.pixelpop25.n64speedchess.chess.*
 import com.pixelpop25.n64speedchess.data.AppDatabase
 import com.pixelpop25.n64speedchess.data.UserProfile
-import com.pixelpop25.n64speedchess.engine.EngineBackendMode
-import com.pixelpop25.n64speedchess.engine.EngineEval
 import com.pixelpop25.n64speedchess.engine.EngineManager
-import com.pixelpop25.n64speedchess.ui.components.ChessBoardView
-import com.pixelpop25.n64speedchess.ui.components.GlassCard
-import com.pixelpop25.n64speedchess.ui.components.InsightBanner
-import com.pixelpop25.n64speedchess.ui.components.MomentumBar
+import com.pixelpop25.n64speedchess.engine.EngineMode
+import com.pixelpop25.n64speedchess.game.*
+import com.pixelpop25.n64speedchess.ui.components.*
 import com.pixelpop25.n64speedchess.ui.theme.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import com.pixelpop25.n64speedchess.vision.BoardImageParser
+import com.pixelpop25.n64speedchess.vision.Raster
+import com.pixelpop25.n64speedchess.vision.TemplateSet
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val engineManager = EngineManager(applicationContext)
-        val database = AppDatabase.getDatabase(applicationContext)
+        val db = AppDatabase.getDatabase(applicationContext)
+        val engine = EngineManager(applicationContext, db.analysisDao())
+        val feedback = Feedback(applicationContext)
         setContent {
             var themeMode by remember { mutableStateOf(AppThemeMode.CALM_DARK) }
             N64SpeedchessTheme(themeMode = themeMode) {
                 NexusApp(
-                    engineManager = engineManager,
-                    database = database,
+                    engine = engine,
+                    feedback = feedback,
+                    database = db,
                     themeMode = themeMode,
                     onThemeToggle = {
                         themeMode = if (themeMode == AppThemeMode.CALM_DARK)
@@ -66,264 +64,86 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-enum class AppScreen(val title: String) {
-    PLAY("Play"),
-    ACADEMY("Academy"),
-    PGN("Games"),
-    SETTINGS("Settings")
-}
-
-enum class TimeControl(val label: String, val baseSec: Int, val incrementSec: Int) {
-    BULLET_1_0("1+0", 60, 0),
-    BLITZ_3_2("3+2", 180, 2),
-    BLITZ_5_0("5+0", 300, 0),
-    RAPID_10_5("10+5", 600, 5),
-    CLASSICAL_30("30+0", 1800, 0)
-}
+enum class AppScreen { PLAY, ACADEMY, GAMES, SETTINGS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NexusApp(
-    engineManager: EngineManager,
+    engine: EngineManager,
+    feedback: Feedback,
     database: AppDatabase,
     themeMode: AppThemeMode,
     onThemeToggle: () -> Unit
 ) {
     val colors = LocalNexusColors.current
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
+    val session = remember { GameSession(scope, engine, feedback) }
+    DisposableEffect(Unit) { onDispose { session.close() } }
+
+    var screen by remember { mutableStateOf(AppScreen.PLAY) }
+    val status by engine.status.collectAsState()
     val dao = database.chessDao()
     val profiles by dao.getAllProfiles().collectAsState(initial = emptyList())
-    var activeUsername by remember { mutableStateOf("PixelPop25") }
-    var currentScreen by remember { mutableStateOf(AppScreen.PLAY) }
+    var activeUser by remember { mutableStateOf("Player") }
 
-    val engineName by engineManager.engineName.collectAsState()
-    val isEngineReady by engineManager.isEngineReady.collectAsState()
-    val currentEval by engineManager.currentEval.collectAsState()
-    val backendMode by engineManager.backendMode.collectAsState()
-
-    var statusBanner by remember {
-        mutableStateOf("Stockfish 19 ready. Online analysis on; pick official SF19 ARM64 folder for full offline strength.")
-    }
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        uri?.let {
-            scope.launch {
-                statusBanner = "Installing offline engine…"
-                val res = engineManager.installFromFolder(it)
-                statusBanner = res.fold(
-                    onSuccess = { msg -> "Offline ready: $msg" },
-                    onFailure = { err -> "Offline error: ${err.message}" }
-                )
-            }
-        }
-    }
-
-    val controller = remember { ChessBoardController(GameVariant.STANDARD) }
-    var boardVersion by remember { mutableIntStateOf(0) }
-    var selectedSquare by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var legalTargets by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
-    var lastMoveFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var lastMoveTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var engineStrength by remember { mutableIntStateOf(1500) }
-    var boardFlipped by remember { mutableStateOf(false) }
-    var branchMode by remember { mutableStateOf(false) }
-    var mainlineFen by remember { mutableStateOf<String?>(null) }
-    var previewArrowFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var previewArrowTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var timeControl by remember { mutableStateOf(TimeControl.BLITZ_3_2) }
-    var premoveFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var premoveTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var vsEngine by remember { mutableStateOf(true) }
-
-    val appContext = LocalContext.current.applicationContext
-
-    // Puzzle state (seeded locally, replaced by Lichess when cache fills)
-    var currentPuzzle by remember { mutableStateOf(PuzzleBank.random()) }
-    var puzzleSolved by remember { mutableIntStateOf(0) }
-    var puzzleStreak by remember { mutableIntStateOf(0) }
-    var puzzleArrowFrom by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var puzzleArrowTo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var puzzleFeedback by remember { mutableStateOf("Loading Lichess puzzles…") }
-
-    // Always-on evaluation from cold start + warm Lichess puzzle cache
     LaunchedEffect(Unit) {
-        engineManager.analyzeFen(controller.toFen(), depth = 12)
-        val n = runCatching { LichessPuzzles.ensureCache(appContext, targetSize = 36) }.getOrDefault(0)
-        if (n > 0) {
-            LichessPuzzles.randomCached(appContext)?.let { p ->
-                currentPuzzle = p
-                puzzleFeedback = "Lichess cache · ${p.theme}"
-            }
-            statusBanner = "Stockfish 19 ready · $n Lichess puzzles cached"
-        } else {
-            puzzleFeedback = "Offline · local puzzle bank"
-        }
-    }
-
-    fun refreshBoard() {
-        boardVersion++
-        selectedSquare = null
-        legalTargets = emptyList()
-    }
-
-    fun uciToSquares(uci: String): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
-        if (uci.length < 4) return null
-        val from = (8 - (uci[1] - '0')) to (uci[0] - 'a')
-        val to = (8 - (uci[3] - '0')) to (uci[2] - 'a')
-        return from to to
-    }
-
-    fun playEngineReply() {
-        scope.launch {
-            val fen = controller.toFen()
-            engineManager.setEloStrength(engineStrength)
-            engineManager.requestBestMove(fen, moveTimeMs = 700)
-            delay(900)
-            val uci = engineManager.currentEval.value.bestMove
-            if (uci.isNotBlank() && controller.applyUciMove(uci)) {
-                uciToSquares(uci)?.let { (f, t) ->
-                    lastMoveFrom = f; lastMoveTo = t
-                }
-                refreshBoard()
-                // Apply premove if set
-                val pf = premoveFrom
-                val pt = premoveTo
-                if (pf != null && pt != null && !controller.isCheckmate && !controller.isStalemate) {
-                    val applied = controller.makeMove(pf.first, pf.second, pt.first, pt.second)
-                    if (applied != null) {
-                        lastMoveFrom = pf; lastMoveTo = pt
-                        premoveFrom = null; premoveTo = null
-                        refreshBoard()
-                        playEngineReply()
-                        return@launch
-                    } else {
-                        premoveFrom = null; premoveTo = null
-                    }
-                }
-                engineManager.analyzeFen(controller.toFen(), depth = 14)
-            }
-        }
-    }
-
-    fun onSquareTapped(r: Int, c: Int) {
-        if (controller.isCheckmate || controller.isStalemate) return
-
-        // Premove mode: when it's not our turn (engine thinking), queue a premove
-        val ourColor = if (boardFlipped) PieceColor.BLACK else PieceColor.WHITE
-        if (vsEngine && controller.activeColor != ourColor) {
-            val sel = selectedSquare
-            if (sel != null) {
-                premoveFrom = sel
-                premoveTo = r to c
-                selectedSquare = null
-                legalTargets = emptyList()
-                boardVersion++
-                return
-            } else {
-                val piece = controller.board[r][c]
-                if (piece != null && piece.color == ourColor) {
-                    selectedSquare = r to c
-                    // show pseudo targets for premove preview
-                    legalTargets = controller.getLegalTargets(r, c).ifEmpty {
-                        // allow selecting even if not active color for premove
-                        emptyList()
-                    }
-                    boardVersion++
-                }
-                return
-            }
-        }
-
-        val sel = selectedSquare
-        if (sel != null && (r to c) in legalTargets) {
-            val uci = controller.makeMove(sel.first, sel.second, r, c)
-            if (uci != null) {
-                lastMoveFrom = sel
-                lastMoveTo = r to c
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (controller.isInCheck) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                refreshBoard()
-                scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
-                if (vsEngine && !controller.isCheckmate && !controller.isStalemate) {
-                    playEngineReply()
-                }
-            }
-        } else {
-            val piece = controller.board[r][c]
-            if (piece != null && piece.color == controller.activeColor) {
-                selectedSquare = r to c
-                legalTargets = controller.getLegalTargets(r, c)
-                boardVersion++
-            } else {
-                selectedSquare = null
-                legalTargets = emptyList()
-                boardVersion++
-            }
+        if (profiles.isEmpty()) {
+            dao.upsertProfile(UserProfile(username = "Player"))
         }
     }
 
     Scaffold(
         containerColor = colors.bg,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.bg),
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("N64 ", color = colors.accent, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
-                        Text("SPEEDCHESS", color = colors.textPrimary, fontWeight = FontWeight.Light, letterSpacing = 1.sp)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onThemeToggle) {
-                        Icon(
-                            if (themeMode == AppThemeMode.CALM_DARK) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            contentDescription = "Theme",
-                            tint = colors.accent
-                        )
-                    }
-                    Surface(
-                        color = colors.accent.copy(alpha = 0.15f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.padding(end = 12.dp)
-                    ) {
-                        Text(
-                            text = when (backendMode) {
-                                EngineBackendMode.AUTO_ONLINE_FIRST -> "ONLINE"
-                                EngineBackendMode.FORCE_OFFLINE_UCI -> "OFFLINE"
-                            },
-                            color = colors.accent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("N64", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 18.sp, letterSpacing = 1.sp)
+                    Text("SPEEDCHESS", color = colors.textPrimary, fontWeight = FontWeight.Light, fontSize = 12.sp, letterSpacing = 2.sp)
                 }
-            )
+                IconButton(onClick = onThemeToggle) {
+                    Icon(
+                        if (themeMode == AppThemeMode.CALM_DARK) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = "Theme",
+                        tint = colors.accent
+                    )
+                }
+                Surface(color = colors.card, shape = RoundedCornerShape(20.dp)) {
+                    Text(
+                        when (status.mode) {
+                            EngineMode.ONLINE_ONLY -> "ONLINE"
+                            EngineMode.OFFLINE_ONLY -> "OFFLINE"
+                            EngineMode.AUTO -> if (status.offlineReady) "AUTO" else "ONLINE"
+                        },
+                        color = colors.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
         },
         bottomBar = {
-            NavigationBar(containerColor = colors.surface) {
-                AppScreen.entries.forEach { screen ->
+            NavigationBar(containerColor = colors.card) {
+                data class Tab(val s: AppScreen, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+                val tabs = listOf(
+                    Tab(AppScreen.PLAY, "Play", Icons.Default.SportsEsports),
+                    Tab(AppScreen.ACADEMY, "Academy", Icons.Default.School),
+                    Tab(AppScreen.GAMES, "Games", Icons.Default.ContentPaste),
+                    Tab(AppScreen.SETTINGS, "Settings", Icons.Default.Settings)
+                )
+                tabs.forEach { t ->
                     NavigationBarItem(
-                        selected = currentScreen == screen,
-                        onClick = { currentScreen = screen },
-                        icon = {
-                            Icon(
-                                when (screen) {
-                                    AppScreen.PLAY -> Icons.Default.SportsEsports
-                                    AppScreen.ACADEMY -> Icons.Default.School
-                                    AppScreen.PGN -> Icons.Default.ContentPaste
-                                    AppScreen.SETTINGS -> Icons.Default.Settings
-                                },
-                                contentDescription = screen.title
-                            )
-                        },
-                        label = { Text(screen.title, fontSize = 11.sp) },
+                        selected = screen == t.s,
+                        onClick = { screen = t.s },
+                        icon = { Icon(t.icon, contentDescription = t.label) },
+                        label = { Text(t.label, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = colors.accent,
                             selectedTextColor = colors.accent,
-                            indicatorColor = colors.accent.copy(alpha = 0.2f),
+                            indicatorColor = colors.accent.copy(alpha = 0.15f),
                             unselectedIconColor = colors.textSecondary,
                             unselectedTextColor = colors.textSecondary
                         )
@@ -331,505 +151,292 @@ fun NexusApp(
                 }
             }
         }
-    ) { padding ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .padding(padding)
-                .padding(horizontal = 14.dp)
-        ) {
-            when (currentScreen) {
-                AppScreen.PLAY -> PlayScreen(
-                    controller = controller,
-                    boardVersion = boardVersion,
-                    selectedSquare = selectedSquare,
-                    legalTargets = legalTargets,
-                    lastMoveFrom = lastMoveFrom,
-                    lastMoveTo = lastMoveTo,
-                    currentEval = currentEval,
-                    engineStrength = engineStrength,
-                    boardFlipped = boardFlipped,
-                    branchMode = branchMode,
-                    timeControl = timeControl,
-                    vsEngine = vsEngine,
-                    premoveActive = premoveFrom != null,
-                    arrowFrom = previewArrowFrom,
-                    arrowTo = previewArrowTo,
-                    onStrengthChange = { engineStrength = it },
-                    onTimeControlChange = { timeControl = it },
-                    onVsEngineChange = { vsEngine = it },
-                    onSquareClick = { r, c -> onSquareTapped(r, c) },
-                    onFlip = { boardFlipped = !boardFlipped },
-                    onEngineMove = { playEngineReply() },
-                    onUndo = {
-                        if (controller.undoMove()) {
-                            lastMoveFrom = null; lastMoveTo = null
-                            premoveFrom = null; premoveTo = null
-                            previewArrowFrom = null; previewArrowTo = null
-                            refreshBoard()
-                            scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
-                        }
-                    },
-                    onBranchToggle = {
-                        if (!branchMode) {
-                            mainlineFen = controller.toFen()
-                            branchMode = true
-                        } else {
-                            mainlineFen?.let { controller.loadFen(it) }
-                            mainlineFen = null
-                            branchMode = false
-                            lastMoveFrom = null; lastMoveTo = null
-                            refreshBoard()
-                            scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 14) }
-                        }
-                    },
-                    onEvalPreview = {
-                        scope.launch {
-                            engineManager.setEloStrength(engineStrength)
-                            engineManager.analyzeFen(controller.toFen(), depth = 14)
-                            delay(800)
-                            val pv = engineManager.currentEval.value.pvLine.take(5)
-                            val saved = controller.toFen()
-                            for (uci in pv) {
-                                if (controller.applyUciMove(uci)) {
-                                    uciToSquares(uci)?.let { (f, t) ->
-                                        previewArrowFrom = f
-                                        previewArrowTo = t
-                                        lastMoveFrom = f
-                                        lastMoveTo = t
-                                    }
-                                    refreshBoard()
-                                    delay(550)
-                                } else break
-                            }
-                            delay(400)
-                            controller.loadFen(saved)
-                            previewArrowFrom = null
-                            previewArrowTo = null
-                            refreshBoard()
-                            engineManager.analyzeFen(controller.toFen(), depth = 14)
-                        }
-                    },
-                    onPlaySuggestion = { uci ->
-                        if (controller.applyUciMove(uci)) {
-                            uciToSquares(uci)?.let { (f, t) ->
-                                lastMoveFrom = f; lastMoveTo = t
-                            }
-                            refreshBoard()
-                            scope.launch {
-                                engineManager.analyzeFen(controller.toFen(), depth = 14)
-                            }
-                            if (vsEngine && !controller.isCheckmate && !branchMode) {
-                                playEngineReply()
-                            }
-                        }
-                    },
-                    onNewGame = { v ->
-                        controller.resetBoard(v)
-                        lastMoveFrom = null; lastMoveTo = null
-                        premoveFrom = null; premoveTo = null
-                        branchMode = false; mainlineFen = null
-                        previewArrowFrom = null; previewArrowTo = null
-                        refreshBoard()
-                        scope.launch { engineManager.analyzeFen(controller.toFen(), depth = 12) }
-                    },
-                    onRequestEval = {
-                        scope.launch {
-                            engineManager.setEloStrength(engineStrength)
-                            engineManager.analyzeFen(controller.toFen(), depth = 14)
-                        }
-                    }
-                )
-
-                AppScreen.ACADEMY -> AcademyScreen(
-                    activeUsername = activeUsername,
-                    controller = controller,
-                    currentPuzzle = currentPuzzle,
-                    puzzleSolved = puzzleSolved,
-                    puzzleStreak = puzzleStreak,
-                    puzzleFeedback = puzzleFeedback,
-                    puzzleArrowFrom = puzzleArrowFrom,
-                    puzzleArrowTo = puzzleArrowTo,
-                    boardVersion = boardVersion,
-                    onLoadPuzzle = { p ->
-                        currentPuzzle = p
-                        controller.loadFen(p.fen)
-                        puzzleArrowFrom = null
-                        puzzleArrowTo = null
-                        puzzleFeedback = p.theme
-                        boardFlipped = p.playerColor == PieceColor.BLACK
-                        refreshBoard()
-                    },
-                    onSquareClick = { r, c ->
-                        val sel = selectedSquare
-                        if (sel != null) {
-                            val uci = controller.makeMove(sel.first, sel.second, r, c)
-                            if (uci != null) {
-                                lastMoveFrom = sel; lastMoveTo = r to c
-                                val expected = currentPuzzle.solutionUci
-                                if (expected.any { uci.startsWith(it.take(4)) }) {
-                                    puzzleSolved++
-                                    puzzleStreak++
-                                    puzzleFeedback = "Correct! ${currentPuzzle.theme}"
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    scope.launch {
-                                        delay(600)
-                                        val next = LichessPuzzles.nextCached(appContext, currentPuzzle.id)
-                                            ?: PuzzleBank.next(currentPuzzle.id)
-                                        currentPuzzle = next
-                                        controller.loadFen(next.fen)
-                                        puzzleArrowFrom = null; puzzleArrowTo = null
-                                        puzzleFeedback = next.theme
-                                        boardFlipped = next.playerColor == PieceColor.BLACK
-                                        refreshBoard()
-                                    }
-                                } else {
-                                    puzzleStreak = 0
-                                    puzzleFeedback = "Not the best — try again or use Hint / Solve"
-                                    controller.undoMove()
-                                    refreshBoard()
-                                }
-                            }
-                            selectedSquare = null
-                            legalTargets = emptyList()
-                        } else {
-                            val piece = controller.board[r][c]
-                            if (piece != null && piece.color == controller.activeColor) {
-                                selectedSquare = r to c
-                                legalTargets = controller.getLegalTargets(r, c)
-                                boardVersion++
-                            }
-                        }
-                    },
-                    onHint = {
-                        val sol = currentPuzzle.solutionUci.firstOrNull()
-                        if (sol != null && sol.length >= 4) {
-                            puzzleArrowFrom = (8 - (sol[1] - '0')) to (sol[0] - 'a')
-                            puzzleArrowTo = (8 - (sol[3] - '0')) to (sol[2] - 'a')
-                            puzzleFeedback = "Hint shown — won't count if you Solve"
-                            boardVersion++
-                        }
-                    },
-                    onSolve = {
-                        val sol = currentPuzzle.solutionUci.firstOrNull()
-                        if (sol != null) {
-                            controller.loadFen(currentPuzzle.fen)
-                            controller.applyUciMove(sol)
-                            uciToSquares(sol)?.let { (f, t) ->
-                                lastMoveFrom = f; lastMoveTo = t
-                                puzzleArrowFrom = f; puzzleArrowTo = t
-                            }
-                            puzzleFeedback = "Solved for you — not counted"
-                            // streak not incremented
-                            refreshBoard()
-                        }
-                    },
-                    onSkip = {
-                        puzzleStreak = 0
-                        scope.launch {
-                            val next = LichessPuzzles.nextCached(appContext, currentPuzzle.id)
-                                ?: PuzzleBank.next(currentPuzzle.id)
-                            currentPuzzle = next
-                            controller.loadFen(next.fen)
-                            puzzleArrowFrom = null; puzzleArrowTo = null
-                            puzzleFeedback = "Skipped · ${next.theme}"
-                            boardFlipped = next.playerColor == PieceColor.BLACK
-                            refreshBoard()
-                        }
-                    },
-                    onRedo = {
-                        controller.loadFen(currentPuzzle.fen)
-                        puzzleArrowFrom = null; puzzleArrowTo = null
-                        puzzleFeedback = "Try again · ${currentPuzzle.theme}"
-                        refreshBoard()
-                    }
-                )
-
-                AppScreen.PGN -> PgnScreen(
-                    controller = controller,
-                    onLoaded = {
-                        lastMoveFrom = null; lastMoveTo = null
-                        refreshBoard()
-                    }
-                )
-
-                AppScreen.SETTINGS -> SettingsScreen(
-                    activeUsername = activeUsername,
+    ) { pad ->
+        Box(Modifier.fillMaxSize().padding(pad).padding(horizontal = 12.dp)) {
+            when (screen) {
+                AppScreen.PLAY -> PlayTab(session, colors)
+                AppScreen.ACADEMY -> AcademyTab(session, colors)
+                AppScreen.GAMES -> GamesTab(session, colors)
+                AppScreen.SETTINGS -> SettingsTab(
+                    engine = engine,
+                    statusLabel = status.label,
+                    mode = status.mode,
                     profiles = profiles,
-                    engineName = engineName,
-                    backendMode = backendMode,
-                    statusBanner = statusBanner,
-                    isEngineReady = isEngineReady,
-                    onSelectProfile = { activeUsername = it },
-                    onCreateProfile = { name ->
+                    activeUser = activeUser,
+                    themeMode = themeMode,
+                    onThemeToggle = onThemeToggle,
+                    onSelectUser = { activeUser = it },
+                    onCreateUser = { name ->
                         scope.launch {
                             dao.upsertProfile(UserProfile(username = name))
-                            activeUsername = name
+                            activeUser = name
                         }
                     },
-                    onPickFolder = { folderPicker.launch(null) },
-                    onToggleBackendMode = { engineManager.setBackendMode(it) },
-                    themeMode = themeMode,
-                    onThemeToggle = onThemeToggle
+                    onMode = { m -> scope.launch { engine.setMode(m) } },
+                    colors = colors
                 )
             }
         }
     }
 }
 
-
-// ===================== PLAY =====================
-
 @Composable
-fun PlayScreen(
-    controller: ChessBoardController,
-    boardVersion: Int,
-    selectedSquare: Pair<Int, Int>?,
-    legalTargets: List<Pair<Int, Int>>,
-    lastMoveFrom: Pair<Int, Int>?,
-    lastMoveTo: Pair<Int, Int>?,
-    currentEval: EngineEval,
-    engineStrength: Int,
-    boardFlipped: Boolean,
-    branchMode: Boolean,
-    timeControl: TimeControl,
-    vsEngine: Boolean,
-    premoveActive: Boolean,
-    arrowFrom: Pair<Int, Int>?,
-    arrowTo: Pair<Int, Int>?,
-    onStrengthChange: (Int) -> Unit,
-    onTimeControlChange: (TimeControl) -> Unit,
-    onVsEngineChange: (Boolean) -> Unit,
-    onSquareClick: (Int, Int) -> Unit,
-    onFlip: () -> Unit,
-    onEngineMove: () -> Unit,
-    onUndo: () -> Unit,
-    onBranchToggle: () -> Unit,
-    onEvalPreview: () -> Unit,
-    onPlaySuggestion: (String) -> Unit,
-    onNewGame: (GameVariant) -> Unit,
-    onRequestEval: () -> Unit
-) {
-    val colors = LocalNexusColors.current
+private fun PlayTab(session: GameSession, colors: NexusColors) {
+    // Touch session state so recomposition tracks mutations
+    val version = session.version
+    val matchState = session.matchState
+    val eval = session.evalForCurrent()
+    val suggestions = session.suggestions()
+    val review = session.reviewState
+    val end = session.gameEnd
+    val showEnd = end != null && !session.gameEndHidden
+
+    if (showEnd && end != null) {
+        AlertDialog(
+            onDismissRequest = { session.dismissEnd() },
+            confirmButton = {
+                Button(onClick = { session.rematch() }, colors = ButtonDefaults.buttonColors(containerColor = colors.accent)) {
+                    Text("New Game", color = if (colors.isDark) colors.bg else Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { session.dismissEnd() }) { Text("Close", color = colors.textSecondary) }
+            },
+            title = { Text(end.title, color = colors.danger, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(end.detail, color = colors.textSecondary, fontSize = 13.sp)
+                    when (val r = review) {
+                        is ReviewState.Done -> {
+                            Spacer(Modifier.height(10.dp))
+                            AccuracyPanel(result = r.result, focus = PieceColor.WHITE, youColor = session.humanColor)
+                        }
+                        is ReviewState.Running -> Text("Reviewing… ${r.done}/${r.total}", color = colors.textSecondary, fontSize = 12.sp)
+                        is ReviewState.Failed -> Text(r.message, color = colors.danger, fontSize = 12.sp)
+                        else -> {}
+                    }
+                }
+            },
+            containerColor = colors.card
+        )
+    }
+
+    // Promotion picker
+    session.pendingPromotion?.let { promo ->
+        AlertDialog(
+            onDismissRequest = { },
+            confirmButton = {},
+            title = { Text("Promote to", color = colors.textPrimary) },
+            text = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    promo.choices.forEach { t ->
+                        Button(onClick = { session.choosePromotion(t) }) {
+                            Text(t.name.lowercase().replaceFirstChar { it.uppercase() })
+                        }
+                    }
+                }
+            },
+            containerColor = colors.card
+        )
+    }
+
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp)
+            .padding(bottom = 16.dp)
     ) {
-        // Game-over only (no shifting Check! banner)
-        if (controller.isCheckmate || controller.isStalemate) {
-            GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp), pulse = true) {
-                Text(
-                    controller.gameOverReason ?: if (controller.isCheckmate) "Checkmate" else "Stalemate",
-                    color = colors.danger,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { onNewGame(controller.variant) },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("New Game", color = if (colors.isDark) colors.bg else Color.White) }
+        // Clocks
+        if (matchState == MatchState.RUNNING || matchState == MatchState.OVER) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                ClockChip("White", session.whiteMs, session.controller.activeColor == PieceColor.WHITE, colors)
+                ClockChip("Black", session.blackMs, session.controller.activeColor == PieceColor.BLACK, colors)
             }
+            Spacer(Modifier.height(8.dp))
         }
 
-        // Insight (mate etc.) — does not replace eval bar
-        if (currentEval.insight.isNotBlank() && currentEval.mateIn != null) {
-            InsightBanner(
-                text = currentEval.insight,
-                isMate = true,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
+        // Eval bar — always present so the board never jumps
+        val win = run {
+            val cp = eval?.scoreCp ?: 0
+            // simple logistic map of White-POV cp to 0..1
+            (1.0 / (1.0 + kotlin.math.exp(-cp / 400.0))).toFloat()
         }
+        val label = eval?.scoreLabel() ?: "0.0"
+        MomentumBar(whiteWin = win, label = label, modifier = Modifier.padding(bottom = 8.dp))
 
-        // ALWAYS-ON eval bar (even at 0.0)
-        MomentumBar(
-            scoreCp = currentEval.scoreCp,
-            mateIn = currentEval.mateIn,
-            modifier = Modifier.padding(bottom = 10.dp)
-        )
-
+        // Board with start overlay
         ChessBoardView(
-            controller = controller,
-            selectedSquare = selectedSquare,
-            legalTargets = legalTargets,
-            boardVersion = boardVersion,
-            lastMoveFrom = lastMoveFrom,
-            lastMoveTo = lastMoveTo,
-            flipped = boardFlipped,
-            branchMode = branchMode,
-            arrowFrom = arrowFrom,
-            arrowTo = arrowTo,
-            onSquareClick = onSquareClick,
-            modifier = Modifier.fillMaxWidth()
+            controller = session.displayController(),
+            version = version,
+            flipped = session.flipped,
+            selected = session.selected,
+            targets = session.targets,
+            lastFrom = session.lastFrom,
+            lastTo = session.lastTo,
+            premove = null, // premoves disabled
+            arrows = session.previewArrows,
+            interactive = matchState != MatchState.SETUP && !session.previewing,
+            onTap = { r, c -> session.onSquareTap(r, c) },
+            modifier = Modifier.fillMaxWidth(),
+            overlay = {
+                if (matchState == MatchState.SETUP) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .padding(18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GlassCard(Modifier.fillMaxWidth(), pulse = true) {
+                            SectionLabel("PLAY VS ENGINE")
+                            Text("Choose your color. Engine moves on its turn.", color = colors.textSecondary, fontSize = 13.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    ColorChoice.WHITE to "White",
+                                    ColorChoice.BLACK to "Black",
+                                    ColorChoice.RANDOM to "Random"
+                                ).forEach { (choice, title) ->
+                                    Button(
+                                        onClick = {
+                                            session.colorChoice = choice
+                                            session.startMatch()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (session.colorChoice == choice) colors.accent else colors.surface
+                                        ),
+                                        contentPadding = PaddingValues(8.dp)
+                                    ) {
+                                        Text(
+                                            title,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Clip,
+                                            color = if (session.colorChoice == choice && colors.isDark) colors.bg else colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         )
 
-        if (branchMode) {
-            Text("Branch mode — exploring side lines", color = colors.accent, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp))
-        } else if (premoveActive) {
-            Text("Premove set", color = colors.accent, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp))
+        if (session.previewing && session.previewCaption.isNotBlank()) {
+            Text(session.previewCaption, color = colors.accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
+        Text(session.statusLine(), color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
 
         Spacer(Modifier.height(10.dp))
 
-        // ---- 5-button compact bar ----
+        // 5-button control bar
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Undo
-            TextButton("↩️", onClick = onUndo, modifier = Modifier.weight(1f), colors = colors)
-            // Branch
-            TextButton(
-                if (branchMode) "🌿✓" else "🌿",
-                onClick = onBranchToggle,
-                modifier = Modifier.weight(1f),
-                colors = colors,
-                highlighted = branchMode
-            )
-            // Engine Move (primary)
+            CtrlIcon(Icons.Default.Undo, colors) { session.undo() }
+            CtrlIcon(Icons.Default.CallSplit, colors, on = session.branchMode) { session.toggleBranch() }
             Button(
-                onClick = onEngineMove,
-                enabled = !controller.isCheckmate && !controller.isStalemate,
+                onClick = { session.engineMoveNow() },
+                enabled = matchState == MatchState.RUNNING || matchState == MatchState.FREE,
                 modifier = Modifier.weight(1.6f).height(44.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                contentPadding = PaddingValues(horizontal = 6.dp)
             ) {
-                Text("Engine Move", color = if (colors.isDark) colors.bg else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("Engine Move", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    color = if (colors.isDark) colors.bg else Color.White)
             }
-            // Eval preview
-            TextButton("🔮", onClick = onEvalPreview, modifier = Modifier.weight(1f), colors = colors)
-            // Flip
-            TextButton("🔄", onClick = onFlip, modifier = Modifier.weight(1f), colors = colors)
+            CtrlIcon(Icons.Default.Analytics, colors, on = session.previewing) { session.togglePreview() }
+            CtrlIcon(Icons.Default.ScreenRotation, colors) { session.flipped = !session.flipped }
         }
 
         Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
-                selected = vsEngine,
-                onClick = { onVsEngineChange(!vsEngine) },
-                label = { Text(if (vsEngine) "vs Engine" else "Free play", fontSize = 12.sp) }
+                selected = session.vsEngine,
+                onClick = { session.changeVsEngine(!session.vsEngine) },
+                label = { Text(if (session.vsEngine) "vs Engine" else "Free play", fontSize = 12.sp) }
             )
+            if (matchState == MatchState.RUNNING) {
+                FilterChip(selected = false, onClick = { session.resign() }, label = { Text("Resign", fontSize = 12.sp) })
+            }
         }
 
         Spacer(Modifier.height(12.dp))
-
-        // Engine suggestions — all equal cards, English, tappable
-        GlassCard(Modifier.fillMaxWidth(), pulse = currentEval.mateIn != null) {
-            Text("ENGINE SUGGESTIONS", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Spacer(Modifier.height(8.dp))
-
-            val suggestions: List<Pair<String, String>> = buildList {
-                // Prefer multipvLines; fall back to bestMove + pv
-                val raw = currentEval.multipvLines.ifEmpty {
-                    buildList {
-                        if (currentEval.bestMove.isNotBlank()) {
-                            val score = when {
-                                currentEval.mateIn != null -> "M${kotlin.math.abs(currentEval.mateIn!!)}"
-                                else -> String.format("%+.2f", currentEval.scoreCp / 100.0)
-                            }
-                            add("1. ${currentEval.bestMove}  ($score  d${currentEval.depth})")
-                        }
-                        currentEval.pvLine.drop(1).take(4).forEachIndexed { i, mv ->
-                            add("${i + 2}. $mv")
-                        }
-                    }
-                }
-                raw.take(5).forEachIndexed { idx, line ->
-                    val num = idx + 1
-                    val uci = line.removePrefix("$num.").trim()
-                        .split(Regex("\\s+"))
-                        .firstOrNull { it.matches(Regex("[a-h][1-8][a-h][1-8][qrbn]?")) }
-                        ?: currentEval.bestMove
-                    val scorePart = Regex("""\(([^)]+)\)""").find(line)?.groupValues?.getOrNull(1) ?: ""
-                    val english = MoveLanguage.describeUci(uci, controller)
-                    val label = if (scorePart.isNotBlank()) "$english  ·  $scorePart" else english
-                    add(uci to label)
-                }
-            }
-
+        GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
+            SectionLabel("ENGINE SUGGESTIONS")
             if (suggestions.isEmpty()) {
-                Text("Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
+                Text(if (session.thinking) "Thinking…" else "Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
             } else {
-                suggestions.forEach { (uci, label) ->
+                suggestions.forEach { s ->
                     Surface(
                         color = colors.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
-                            .clickable { if (uci.isNotBlank()) onPlaySuggestion(uci) }
+                            .clickable { session.playSuggestion(s) }
                     ) {
-                        Text(
-                            label,
-                            color = colors.textPrimary,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                        )
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text("${s.english}  ·  ${s.score}", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            if (s.line.isNotBlank()) {
+                                Text(s.line, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
             }
         }
 
         Spacer(Modifier.height(12.dp))
-
         GlassCard(Modifier.fillMaxWidth()) {
-            Text("ENGINE  $engineStrength ELO", color = colors.accent, fontSize = 11.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            SectionLabel("ENGINE STRENGTH  ${session.engineElo}")
             Slider(
-                value = engineStrength.toFloat(),
-                onValueChange = { onStrengthChange(it.toInt()) },
-                valueRange = 800f..2800f, steps = 19,
+                value = session.engineElo.toFloat(),
+                onValueChange = { session.engineElo = it.toInt() },
+                valueRange = 800f..2800f,
+                steps = 19,
                 colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent)
             )
-            Text("TIME", color = colors.accent, fontSize = 11.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(top = 6.dp))
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SectionLabel("TIME")
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TimeControl.entries.forEach { tc ->
                     FilterChip(
-                        selected = timeControl == tc,
-                        onClick = { onTimeControlChange(tc) },
-                        label = { Text(tc.label, fontSize = 11.sp) }
+                        selected = session.timeControl == tc,
+                        onClick = { session.timeControl = tc },
+                        label = { Text(tc.label, fontSize = 11.sp, maxLines = 1) }
                     )
                 }
             }
         }
 
         Spacer(Modifier.height(14.dp))
-        Text("GAME MODES", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 8.dp))
-
+        SectionLabel("GAME MODES")
         GameVariant.byCategory().forEach { (category, variants) ->
             Text(category.uppercase(), color = colors.textSecondary, fontSize = 11.sp,
                 fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(variants) { variant ->
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                variants.forEach { v ->
+                    val selected = session.controller.variant == v
                     Surface(
-                        color = if (controller.variant == variant) colors.accent.copy(alpha = 0.18f) else colors.card,
+                        color = if (selected) colors.accent.copy(alpha = 0.18f) else colors.card,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .width(170.dp)
-                            .clickable { onNewGame(variant) }
-                            .border(
-                                1.dp,
-                                if (controller.variant == variant) colors.accent else colors.border,
-                                RoundedCornerShape(12.dp)
-                            )
+                            .clickable { session.newGame(v) }
+                            .border(1.dp, if (selected) colors.accent else colors.border, RoundedCornerShape(12.dp))
                     ) {
                         Column(Modifier.padding(12.dp)) {
-                            Text(variant.displayName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text(variant.winRule, color = colors.textSecondary, fontSize = 11.sp)
+                            Text(v.displayName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(v.winRule, color = colors.textSecondary, fontSize = 11.sp)
                         }
                     }
                 }
@@ -839,155 +446,162 @@ fun PlayScreen(
 }
 
 @Composable
-private fun TextButton(
-    emoji: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun CtrlIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     colors: NexusColors,
-    highlighted: Boolean = false
+    on: Boolean = false,
+    onClick: () -> Unit
 ) {
     Surface(
-        color = if (highlighted) colors.accent.copy(alpha = 0.2f) else colors.card,
+        color = if (on) colors.accent.copy(alpha = 0.2f) else colors.card,
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-            .height(44.dp)
+        modifier = Modifier
+            .size(44.dp)
             .clickable(onClick = onClick)
-            .border(1.dp, if (highlighted) colors.accent else colors.border, RoundedCornerShape(12.dp)),
-        contentColor = colors.textPrimary
+            .border(1.dp, if (on) colors.accent else colors.border, RoundedCornerShape(12.dp))
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(emoji, fontSize = 20.sp)
+            Icon(icon, null, tint = colors.accent, modifier = Modifier.size(22.dp))
         }
     }
 }
 
-// ===================== ACADEMY (puzzles + openings, no elo cal) =====================
-
 @Composable
-fun AcademyScreen(
-    activeUsername: String,
-    controller: ChessBoardController,
-    currentPuzzle: ChessPuzzle,
-    puzzleSolved: Int,
-    puzzleStreak: Int,
-    puzzleFeedback: String,
-    puzzleArrowFrom: Pair<Int, Int>?,
-    puzzleArrowTo: Pair<Int, Int>?,
-    boardVersion: Int,
-    onLoadPuzzle: (ChessPuzzle) -> Unit,
-    onSquareClick: (Int, Int) -> Unit,
-    onHint: () -> Unit,
-    onSolve: () -> Unit,
-    onSkip: () -> Unit,
-    onRedo: () -> Unit
-) {
-    val colors = LocalNexusColors.current
-    var selectedSquare by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var legalTargets by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
-
-    LaunchedEffect(Unit) {
-        if (controller.toFen().startsWith("rnbqkbnr/pppppppp")) {
-            onLoadPuzzle(currentPuzzle)
+private fun ClockChip(label: String, ms: Long, active: Boolean, colors: NexusColors) {
+    val sec = (ms / 1000).coerceAtLeast(0)
+    val text = "%d:%02d".format(sec / 60, sec % 60)
+    Surface(
+        color = if (active) colors.accent.copy(alpha = 0.2f) else colors.card,
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("$label ", color = colors.textSecondary, fontSize = 12.sp)
+            Text(text, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
     }
+}
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp)
-    ) {
-        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), pulse = puzzleStreak >= 3) {
-            Text("PUZZLES", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Spacer(Modifier.height(6.dp))
-            Text("$activeUsername  ·  Solved $puzzleSolved  ·  Streak $puzzleStreak",
-                color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            if (puzzleFeedback.isNotBlank()) {
-                Text(puzzleFeedback, color = colors.textSecondary, fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 4.dp))
-            }
+@Composable
+private fun AcademyTab(session: GameSession, colors: NexusColors) {
+    var puzzle by remember { mutableStateOf(PuzzleBank.random()) }
+    var status by remember { mutableStateOf(puzzle.theme) }
+    var solved by remember { mutableIntStateOf(0) }
+    var streak by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(puzzle.id) {
+        session.loadPosition(puzzle.fen)
+        session.changeVsEngine(false)
+        status = puzzle.theme
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        GlassCard(Modifier.fillMaxWidth(), pulse = streak >= 3) {
+            Text("PUZZLES", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            Text(status, color = colors.textPrimary, fontSize = 14.sp)
+            Text("Solved $solved · streak $streak", color = colors.textSecondary, fontSize = 12.sp)
         }
-
+        Spacer(Modifier.height(10.dp))
         ChessBoardView(
-            controller = controller,
-            selectedSquare = selectedSquare,
-            legalTargets = legalTargets,
-            boardVersion = boardVersion,
-            arrowFrom = puzzleArrowFrom,
-            arrowTo = puzzleArrowTo,
-            flipped = currentPuzzle.playerColor == PieceColor.BLACK,
-            onSquareClick = { r, c ->
-                val sel = selectedSquare
-                if (sel != null && (r to c) in legalTargets) {
-                    onSquareClick(r, c)
-                    selectedSquare = null
-                    legalTargets = emptyList()
-                } else {
-                    val piece = controller.board[r][c]
-                    if (piece != null && piece.color == controller.activeColor) {
-                        selectedSquare = r to c
-                        legalTargets = controller.getLegalTargets(r, c)
-                    } else {
-                        selectedSquare = null
-                        legalTargets = emptyList()
-                    }
-                }
-            },
+            controller = session.controller,
+            version = session.version,
+            flipped = puzzle.playerColor == PieceColor.BLACK,
+            selected = session.selected,
+            targets = session.targets,
+            lastFrom = session.lastFrom,
+            lastTo = session.lastTo,
+            premove = null,
+            arrows = emptyList(),
+            interactive = true,
+            onTap = { r, c -> session.onSquareTap(r, c) },
             modifier = Modifier.fillMaxWidth()
         )
-
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onHint, modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent)) { Text("Hint") }
-            OutlinedButton(onClick = onRedo, modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent)) { Text("Redo") }
-            OutlinedButton(onClick = onSolve, modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textSecondary)) { Text("Solve") }
-            OutlinedButton(onClick = onSkip, modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textSecondary)) { Text("Skip") }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Text("OPENINGS", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 8.dp))
-        val openings = listOf(
-            "Ruy Lopez", "Sicilian Najdorf", "Queen's Gambit", "Italian Game",
-            "French Defense", "Caro-Kann", "King's Indian", "English Opening",
-            "Scandinavian", "London System"
-        )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(openings) { name ->
-                Surface(
-                    color = colors.card, shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .width(160.dp)
-                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                        .clickable {
-                            controller.resetBoard(GameVariant.STANDARD)
-                            onLoadPuzzle(currentPuzzle) // keep puzzle board separate later
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    // Judge last move if any
+                    val uci = session.controller.moveHistoryUci.lastOrNull()
+                    if (uci != null) {
+                        val snap = session.controller.copyForSearch()
+                        val v = PuzzleChecker.judge(puzzle, snap, uci, puzzle.mateIn)
+                        when (v) {
+                            is PuzzleVerdict.Correct -> {
+                                if (v.solved) {
+                                    solved++; streak++
+                                    status = "Solved!"
+                                    puzzle = PuzzleBank.random()
+                                } else {
+                                    status = "Good — keep going"
+                                    v.reply?.let { session.controller.applyUciMove(it) }
+                                }
+                            }
+                            PuzzleVerdict.Wrong -> {
+                                streak = 0
+                                status = "Wrong — try next"
+                                puzzle = PuzzleBank.random()
+                            }
                         }
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text(name, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text("TRAIN →", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    } else status = "Make a move first"
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+            ) { Text("Check", color = if (colors.isDark) colors.bg else Color.White) }
+            OutlinedButton(onClick = {
+                streak = 0
+                puzzle = PuzzleBank.random()
+                status = puzzle.theme
+            }) { Text("Skip", color = colors.textSecondary) }
+        }
+        Spacer(Modifier.height(16.dp))
+        SectionLabel("OPENINGS")
+        OpeningBook.openings.forEach { line ->
+            Surface(
+                color = colors.card,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clickable {
+                        session.newGame(GameVariant.STANDARD)
+                        session.changeVsEngine(false)
+                        line.san.forEach { san -> session.controller.applySanMove(san) }
+                        session.requestAnalysis()
                     }
+                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("${line.eco}  ${line.name}", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                    Text(line.san.joinToString(" "), color = colors.textSecondary, fontSize = 12.sp, maxLines = 2)
                 }
             }
         }
     }
 }
 
-// ===================== PGN (simple) =====================
-
 @Composable
-fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
-    val colors = LocalNexusColors.current
+private fun GamesTab(session: GameSession, colors: NexusColors) {
     var text by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val stream = context.contentResolver.openInputStream(uri) ?: return@rememberLauncherForActivityResult
+            val bmp = BitmapFactory.decodeStream(stream)
+            stream.close()
+            if (bmp == null) { status = "Could not read image"; return@rememberLauncherForActivityResult }
+            val w = bmp.width; val h = bmp.height
+            val px = IntArray(w * h)
+            bmp.getPixels(px, 0, w, 0, 0, w, h)
+            val result = BoardImageParser.parse(Raster(w, h, px), TemplateSet(emptyList()))
+            val fen = "${result.boardFen()} w - - 0 1"
+            if (session.loadPosition(fen)) status = "Board scanned · confidence ${(result.confidence * 100).toInt()}%"
+            else status = "Could not load scanned FEN"
+        } catch (e: Exception) {
+            status = "Scan failed: ${e.message}"
+        }
+    }
 
-    Column(Modifier.fillMaxSize().padding(bottom = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         GlassCard(Modifier.fillMaxWidth()) {
             Text("Paste your game", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             Spacer(Modifier.height(10.dp))
@@ -1006,18 +620,32 @@ fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
-                    val game = PgnParser.parse(text)
-                    val ok = PgnParser.replay(controller, game)
-                    val white = game.headers["White"] ?: "?"
-                    val black = game.headers["Black"] ?: "?"
-                    status = if (ok > 0) "Loaded $ok moves · $white vs $black"
-                    else "Couldn't parse — check the moves"
-                    onLoaded()
+                    try {
+                        val game = PgnParser.parse(text.trim())
+                        if (game.moves.isEmpty() && game.headers["FEN"].isNullOrBlank()) {
+                            status = "No moves found"
+                            return@Button
+                        }
+                        session.changeVsEngine(false)
+                        val fen = game.headers["FEN"]
+                        if (!fen.isNullOrBlank()) session.loadPosition(fen)
+                        else session.newGame(GameVariant.STANDARD)
+                        var ok = 0
+                        for (san in game.moves) {
+                            if (session.controller.applySanMove(san)) ok++ else break
+                        }
+                        status = if (ok > 0) "Loaded $ok moves" else "Could not apply moves"
+                        session.requestAnalysis()
+                    } catch (e: Exception) {
+                        status = "Parse error: ${e.message}"
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Load to board", color = if (colors.isDark) colors.bg else Color.White)
+            ) { Text("Load to board", color = if (colors.isDark) colors.bg else Color.White) }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { picker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
+                Text("Scan board photo", color = colors.accent)
             }
             if (status.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -1027,109 +655,70 @@ fun PgnScreen(controller: ChessBoardController, onLoaded: () -> Unit) {
     }
 }
 
-// ===================== SETTINGS =====================
-
 @Composable
-fun SettingsScreen(
-    activeUsername: String,
+private fun SettingsTab(
+    engine: EngineManager,
+    statusLabel: String,
+    mode: EngineMode,
     profiles: List<UserProfile>,
-    engineName: String,
-    backendMode: EngineBackendMode,
-    statusBanner: String,
-    isEngineReady: Boolean,
-    onSelectProfile: (String) -> Unit,
-    onCreateProfile: (String) -> Unit,
-    onPickFolder: () -> Unit,
-    onToggleBackendMode: (EngineBackendMode) -> Unit,
+    activeUser: String,
     themeMode: AppThemeMode,
-    onThemeToggle: () -> Unit
+    onThemeToggle: () -> Unit,
+    onSelectUser: (String) -> Unit,
+    onCreateUser: (String) -> Unit,
+    onMode: (EngineMode) -> Unit,
+    colors: NexusColors
 ) {
-    val colors = LocalNexusColors.current
     var newName by remember { mutableStateOf("") }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp)
-    ) {
-        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp), pulse = isEngineReady) {
-            Text("ENGINE", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                if (backendMode == EngineBackendMode.AUTO_ONLINE_FIRST) "Stockfish 19 online (default)"
-                else "Offline UCI only",
-                color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp
-            )
-            Text(engineName, color = colors.textSecondary, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
-            Text(statusBanner, color = colors.textSecondary, fontSize = 12.sp)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = backendMode == EngineBackendMode.AUTO_ONLINE_FIRST,
-                    onClick = { onToggleBackendMode(EngineBackendMode.AUTO_ONLINE_FIRST) },
-                    label = { Text("Online") }
-                )
-                FilterChip(
-                    selected = backendMode == EngineBackendMode.FORCE_OFFLINE_UCI,
-                    onClick = { onToggleBackendMode(EngineBackendMode.FORCE_OFFLINE_UCI) },
-                    label = { Text("Offline") }
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onPickFolder,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent)
-            ) { Text("Choose offline engine folder") }
-        }
-
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            Text("PROFILE", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            SectionLabel("ENGINE")
+            Text(statusLabel, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            Text(activeUsername, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = newName, onValueChange = { newName = it },
-                    placeholder = { Text("New username") },
-                    modifier = Modifier.weight(1f), singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.accent, unfocusedBorderColor = colors.border
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EngineMode.entries.forEach { m ->
+                    FilterChip(
+                        selected = mode == m,
+                        onClick = { onMode(m) },
+                        label = { Text(m.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }, fontSize = 11.sp, maxLines = 1) }
                     )
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { if (newName.isNotBlank()) { onCreateProfile(newName.trim()); newName = "" } },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
-                ) { Text("Save", color = if (colors.isDark) colors.bg else Color.White) }
+                }
             }
+        }
+        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            SectionLabel("PROFILE")
             profiles.forEach { p ->
                 Text(
                     p.username,
-                    color = if (p.username == activeUsername) colors.accent else colors.textSecondary,
-                    modifier = Modifier.fillMaxWidth().clickable { onSelectProfile(p.username) }.padding(vertical = 4.dp)
+                    color = if (p.username == activeUser) colors.accent else colors.textSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectUser(p.username) }
+                        .padding(vertical = 4.dp)
                 )
             }
-        }
-
-        GlassCard(Modifier.fillMaxWidth()) {
-            Text("LOOK", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (themeMode == AppThemeMode.CALM_DARK) "Calm Dark" else "Royal Light",
-                    color = colors.textPrimary
-                )
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                placeholder = { Text("New username") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { if (newName.isNotBlank()) { onCreateUser(newName.trim()); newName = "" } },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+            ) { Text("Add profile", color = if (colors.isDark) colors.bg else Color.White) }
+        }
+        GlassCard(Modifier.fillMaxWidth()) {
+            SectionLabel("LOOK")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (themeMode == AppThemeMode.CALM_DARK) "Calm Dark" else "Royal Light", color = colors.textPrimary)
                 Switch(
                     checked = themeMode == AppThemeMode.ROYAL_LIGHT,
                     onCheckedChange = { onThemeToggle() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.accent,
-                        checkedTrackColor = colors.accent.copy(alpha = 0.4f)
-                    )
+                    colors = SwitchDefaults.colors(checkedThumbColor = colors.accent, checkedTrackColor = colors.accent.copy(alpha = 0.4f))
                 )
             }
         }
