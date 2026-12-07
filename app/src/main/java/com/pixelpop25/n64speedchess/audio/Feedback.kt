@@ -74,6 +74,9 @@ object Synth {
 
 /** Plays the synthesised sounds and drives the vibration motor. */
 class Feedback(context: Context) {
+    /** Master switch — Settings can silence every synthesised sound + haptic. */
+    @Volatile var enabled: Boolean = true
+
     var soundOn: Boolean = true
     var hapticsOn: Boolean = true
 
@@ -87,7 +90,7 @@ class Feedback(context: Context) {
     private val sIllegal by lazy { Synth.illegal() }
 
     private fun play(samples: ShortArray) {
-        if (!soundOn) return
+        if (!enabled || !soundOn) return
         try {
             val bytes = samples.size * 2
             val track = AudioTrack.Builder()
@@ -117,7 +120,7 @@ class Feedback(context: Context) {
     }
 
     private fun buzz(ms: Long, amplitude: Int) {
-        if (!hapticsOn) return
+        if (!enabled || !hapticsOn) return
         try {
             vibrator?.vibrate(VibrationEffect.createOneShot(ms, amplitude))
         } catch (_: Exception) { }

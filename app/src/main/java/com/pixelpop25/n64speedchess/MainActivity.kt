@@ -50,13 +50,18 @@ class MainActivity : ComponentActivity() {
         val engine = EngineManager(applicationContext, db.analysisDao())
         val feedback = Feedback(applicationContext)
         setContent {
-            val prefs = getSharedPreferences("nexfish_prefs", MODE_PRIVATE)
+            val prefs = getSharedPreferences("nexfish_prefs", android.content.Context.MODE_PRIVATE)
             var themeMode by remember {
                 mutableStateOf(
                     runCatching {
-                        AppThemeMode.valueOf(prefs.getString("theme", AppThemeMode.NEXFISH_DARK.name)!!)
-                    }.getOrDefault(AppThemeMode.NEXFISH_DARK)
+                        AppThemeMode.valueOf(prefs.getString("theme", AppThemeMode.CALM_WALNUT.name)!!)
+                    }.getOrDefault(AppThemeMode.CALM_WALNUT)
                 )
+            }
+            // Restore audio mute
+            remember {
+                feedback.enabled = prefs.getBoolean("sound_enabled", true)
+                true
             }
             N64SpeedchessTheme(themeMode = themeMode) {
                 NexusApp(
@@ -64,6 +69,7 @@ class MainActivity : ComponentActivity() {
                     feedback = feedback,
                     database = db,
                     themeMode = themeMode,
+                    prefs = prefs,
                     onThemeChange = {
                         themeMode = it
                         prefs.edit().putString("theme", it.name).apply()
@@ -83,6 +89,7 @@ fun NexusApp(
     feedback: Feedback,
     database: AppDatabase,
     themeMode: AppThemeMode,
+    prefs: android.content.SharedPreferences,
     onThemeChange: (AppThemeMode) -> Unit
 ) {
     val colors = LocalNexusColors.current
@@ -184,8 +191,10 @@ fun NexusApp(
                 AppScreen.ACADEMY -> AcademyTab(academySession, colors)
                 AppScreen.PUZZLES -> PuzzlesTab(puzzlesSession, colors)
                 AppScreen.GAMES -> GamesTab(gamesSession, colors)
-                AppScreen.SETTINGS -> SettingsTab(
+                                AppScreen.SETTINGS -> SettingsTab(
                     engine = engine,
+                    feedback = feedback,
+                    prefs = prefs,
                     statusLabel = status.label,
                     mode = status.mode,
                     profiles = profiles,
@@ -214,6 +223,9 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
     val matchState = session.matchState
     val eval = session.evalForCurrent()
     val suggestions = session.suggestions()
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    fun scrollTop() { scope.launch { scroll.animateScrollTo(0) } }
     val review = session.reviewState
     val end = session.gameEnd
     val showEnd = end != null && !session.gameEndHidden
@@ -270,7 +282,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(bottom = 16.dp)
     ) {
         // Clocks
@@ -317,7 +329,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
                             .padding(18.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        GlassCard(Modifier.fillMaxWidth(), pulse = true) {
+                        GlassCard(Modifier.fillMaxWidth()) {
                             SectionLabel("PLAY VS ENGINE")
                             Text("Choose your color. Engine moves on its turn.", color = colors.textSecondary, fontSize = 13.sp)
                             Spacer(Modifier.height(12.dp))
@@ -397,7 +409,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         }
 
         Spacer(Modifier.height(12.dp))
-        GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
+        GlassCard(Modifier.fillMaxWidth()) {
             SectionLabel("ENGINE SUGGESTIONS")
             if (suggestions.isEmpty()) {
                 Text(if (session.thinking) "Thinking…" else "Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
@@ -425,11 +437,16 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         Spacer(Modifier.height(12.dp))
         GlassCard(Modifier.fillMaxWidth()) {
             SectionLabel("ENGINE STRENGTH  ${session.engineElo}")
+            Text(
+                "Default 3200 = full strength. Lower the slider to handicap vs-engine games. Suggestions and Engine Move always use max strength.",
+                color = colors.textSecondary,
+                fontSize = 11.sp
+            )
             Slider(
-                value = session.engineElo.toFloat(),
+                value = session.engineElo.toFloat().coerceIn(800f, 3200f),
                 onValueChange = { session.engineElo = it.toInt() },
-                valueRange = 800f..2800f,
-                steps = 19,
+                valueRange = 800f..3200f,
+                steps = 23,
                 colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent)
             )
             SectionLabel("TIME")
@@ -469,7 +486,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
                     selected = session.opponentBot == bot,
                     onClick = {
                         session.opponentBot = bot
-                        session.engineElo = bot.strength.coerceAtMost(2800)
+                        session.engineElo = bot.strength.coerceIn(800, 3200)
                     },
                     label = { Text(bot.displayName.split(" ").last(), fontSize = 11.sp, maxLines = 1) }
                 )
@@ -499,7 +516,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .width(170.dp)
-                            .clickable { session.newGame(v) }
+                            .clickable { session.newGame(v); scrollTop() }
                             .border(1.dp, if (selected) colors.accent else colors.border, RoundedCornerShape(12.dp))
                     ) {
                         Column(Modifier.padding(12.dp)) {
@@ -558,6 +575,8 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
     var accuracyTotal by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var autoplayJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val scroll = rememberScrollState()
+    fun scrollTop() { scope.launch { scroll.animateScrollTo(0) } }
     // Track ply index the trainee is expected to play next (0-based into opening.san)
     var expectedPly by remember { mutableIntStateOf(0) }
     val boardVersion = session.version
@@ -567,7 +586,7 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
     fun playOpeningSlowly(op: Opening) {
         stopAutoplay()
         session.changeVsEngine(false)
-        session.newGame(GameVariant.STANDARD)
+        session.newGame(GameVariant.STANDARD); scrollTop()
         selectedOpening = op
         training = false
         status = "Watching ${op.eco} ${op.name}"
@@ -589,7 +608,7 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
     fun startTraining(op: Opening) {
         stopAutoplay()
         session.changeVsEngine(false)
-        session.newGame(GameVariant.STANDARD)
+        session.newGame(GameVariant.STANDARD); scrollTop()
         selectedOpening = op
         training = true
         accuracyHits = 0
@@ -653,7 +672,7 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 16.dp)) {
         GlassCard(Modifier.fillMaxWidth()) {
             Text("OPENING ACADEMY", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             Text(status, color = colors.textPrimary, fontSize = 14.sp)
@@ -735,143 +754,157 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
 
 @Composable
 private fun PuzzlesTab(session: GameSession, colors: NexusColors) {
-    val scope = rememberCoroutineScope()
     var puzzle by remember { mutableStateOf(PuzzleBank.random()) }
-    var status by remember { mutableStateOf("Generating puzzle…") }
+    var status by remember { mutableStateOf(puzzle.theme) }
     var score by remember { mutableIntStateOf(0) }
     var hintsUsed by remember { mutableIntStateOf(0) }
     var showHint by remember { mutableStateOf(false) }
-    var solved by remember { mutableIntStateOf(0) }
     var streak by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
+    var justSolved by remember { mutableStateOf(false) }
+    var wrongFlash by remember { mutableStateOf(false) }
     val boardVersion = session.version
+    val scope = rememberCoroutineScope()
 
-    // Rating scales with score/streak so difficulty climbs as you improve
-    fun currentRating(): Int = (900 + score * 25 + streak * 40).coerceIn(800, 2200)
+    fun loadPuzzle(p: ChessPuzzle) {
+        puzzle = p
+        status = p.theme
+        hintsUsed = 0
+        showHint = false
+        wrongFlash = false
+        session.changeVsEngine(false)
+        session.loadPosition(p.fen)
+        session.refreshBoard()
+    }
 
-    fun loadGenerated() {
-        scope.launch {
-            loading = true
-            status = "Engine is cooking a puzzle…"
-            val rating = currentRating()
-            val next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                PuzzleGenerator.generate(rating)
-            }
-            puzzle = next
-            // Force a clean load onto the board and bump version
-            session.changeVsEngine(false)
-            val ok = session.loadPosition(next.fen)
-            session.refreshBoard()
-            status = if (ok) next.theme else "Failed to load position — skip"
-            hintsUsed = 0
-            showHint = false
-            loading = false
+    fun nextPuzzle() {
+        justSolved = false
+        loadPuzzle(PuzzleBank.next(puzzle.id))
+    }
+
+    LaunchedEffect(Unit) { loadPuzzle(puzzle) }
+
+    // Auto-advance after a successful solve
+    LaunchedEffect(justSolved) {
+        if (justSolved) {
+            delay(1400)
+            nextPuzzle()
         }
     }
 
-    LaunchedEffect(Unit) { loadGenerated() }
-
-    LaunchedEffect(puzzle.id) {
-        if (puzzle.fen.isNotBlank()) {
-            session.changeVsEngine(false)
-            session.loadPosition(puzzle.fen)
-            session.refreshBoard()
-        }
-    }
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-        GlassCard(Modifier.fillMaxWidth(), pulse = streak >= 3) {
-            Text("PUZZLES", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            Text(status, color = colors.textPrimary, fontSize = 14.sp)
-            Text(
-                "Score $score · Streak $streak · ~${currentRating()} Elo · Hints $hintsUsed",
-                color = colors.textSecondary,
-                fontSize = 12.sp
-            )
-            if (loading) Text("Generating…", color = colors.accent, fontSize = 12.sp)
-            if (showHint) {
-                val hint = puzzle.accept.firstOrNull()
-                    ?: PuzzleChecker.solution(puzzle, session.controller, puzzle.mateIn)
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            GlassCard(Modifier.fillMaxWidth(), pulse = streak >= 3) {
+                Text("PUZZLES", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(status, color = colors.textPrimary, fontSize = 14.sp)
                 Text(
-                    if (hint != null) "Hint: try ${hint.take(4)}…" else "Hint: checks and captures first",
-                    color = colors.accent,
+                    "Score $score · Streak $streak · ${PuzzleBank.puzzles.size} in bank · Hints $hintsUsed",
+                    color = colors.textSecondary,
                     fontSize = 12.sp
                 )
+                if (showHint) {
+                    val hint = puzzle.accept.firstOrNull()
+                        ?: PuzzleChecker.solution(puzzle, session.controller, puzzle.mateIn)
+                    Text(
+                        if (hint != null) "Hint: try ${hint.take(4)}…" else "Hint: checks and captures first",
+                        color = colors.accent,
+                        fontSize = 12.sp
+                    )
+                }
+                if (wrongFlash) {
+                    Text("Wrong move — try again or skip", color = colors.danger, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+                if (justSolved) {
+                    Text("Solved!", color = colors.success, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        ChessBoardView(
-            controller = session.controller,
-            version = boardVersion,
-            flipped = puzzle.playerColor == PieceColor.BLACK,
-            selected = session.selected,
-            targets = session.targets,
-            lastFrom = session.lastFrom,
-            lastTo = session.lastTo,
-            premove = null,
-            arrows = emptyList(),
-            interactive = !loading,
-            onTap = { r, c -> session.onSquareTap(r, c) },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    val uci = session.controller.moveHistoryUci.lastOrNull()
-                    if (uci == null) {
-                        status = "Make a move first"
-                        return@Button
-                    }
-                    val acceptHit = puzzle.accept.any {
-                        it.take(4).equals(uci.take(4), ignoreCase = true)
-                    }
-                    val snap = session.controller.copyForSearch()
-                    val ok = acceptHit || when (val v = PuzzleChecker.judge(puzzle, snap, uci, puzzle.mateIn)) {
-                        is PuzzleVerdict.Correct -> {
-                            if (!v.solved && v.reply != null) {
-                                session.applyUciRefresh(v.reply)
-                                status = "Good — keep going"
-                                return@Button
-                            }
-                            true
+            Spacer(Modifier.height(10.dp))
+            Box {
+                ChessBoardView(
+                    controller = session.controller,
+                    version = boardVersion,
+                    flipped = puzzle.playerColor == PieceColor.BLACK,
+                    selected = session.selected,
+                    targets = session.targets,
+                    lastFrom = session.lastFrom,
+                    lastTo = session.lastTo,
+                    premove = null,
+                    arrows = emptyList(),
+                    interactive = !justSolved,
+                    onTap = { r, c -> session.onSquareTap(r, c) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (justSolved) {
+                    // Green cup / trophy in bottom-right of board
+                    Text(
+                        "🏆",
+                        fontSize = 42.sp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val uci = session.controller.moveHistoryUci.lastOrNull()
+                        if (uci == null) {
+                            status = "Make a move first"
+                            return@Button
                         }
-                        PuzzleVerdict.Wrong -> false
-                    }
-                    if (ok) {
-                        val pts = (3 - hintsUsed).coerceAtLeast(1)
-                        score += pts
-                        solved++
-                        streak++
-                        status = "Solved! +$pts pts"
-                        loadGenerated()
-                    } else {
-                        streak = 0
-                        status = "Wrong — next puzzle"
-                        loadGenerated()
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
-            ) { Text("Check", color = if (colors.isDark) colors.bg else Color.White) }
-            OutlinedButton(onClick = {
-                if (hintsUsed < 2) {
-                    hintsUsed++
-                    showHint = true
-                    score = (score - 1).coerceAtLeast(0)
-                    status = "Hint used (−1 pt)"
-                } else status = "No more hints"
-            }) { Text("Hint (−1)", color = colors.textSecondary) }
-            OutlinedButton(onClick = {
-                streak = 0
-                loadGenerated()
-            }) { Text("Skip", color = colors.textSecondary) }
+                        val acceptHit = puzzle.accept.any {
+                            it.take(4).equals(uci.take(4), ignoreCase = true)
+                        }
+                        val snap = session.controller.copyForSearch()
+                        val ok = acceptHit || when (val v = PuzzleChecker.judge(puzzle, snap, uci, puzzle.mateIn)) {
+                            is PuzzleVerdict.Correct -> {
+                                if (!v.solved && v.reply != null) {
+                                    session.applyUciRefresh(v.reply)
+                                    status = "Good — keep going"
+                                    return@Button
+                                }
+                                true
+                            }
+                            PuzzleVerdict.Wrong -> false
+                        }
+                        if (ok) {
+                            val pts = (3 - hintsUsed).coerceAtLeast(1)
+                            score += pts
+                            streak++
+                            status = "Correct! +$pts pts"
+                            wrongFlash = false
+                            justSolved = true
+                        } else {
+                            streak = 0
+                            wrongFlash = true
+                            status = "Wrong move"
+                            // undo so they can try again
+                            session.undoRefresh()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                ) { Text("Check", color = if (colors.isDark) colors.bg else Color.White) }
+                OutlinedButton(onClick = {
+                    if (hintsUsed < 2) {
+                        hintsUsed++
+                        showHint = true
+                        score = (score - 1).coerceAtLeast(0)
+                        status = "Hint used (−1 pt)"
+                    } else status = "No more hints"
+                }) { Text("Hint (−1)", color = colors.textSecondary) }
+                OutlinedButton(onClick = {
+                    streak = 0
+                    nextPuzzle()
+                }) { Text("Skip", color = colors.textSecondary) }
+            }
+            Text(
+                "Bank of ${PuzzleBank.puzzles.size} puzzles · Clean solve = 3 pts · hint = −1",
+                color = colors.textSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
         }
-        Text(
-            "Engine generates puzzles on the fly. Higher score/streak → harder positions.",
-            color = colors.textSecondary,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 8.dp)
-        )
     }
 }
 
@@ -1000,7 +1033,7 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val accText = when (val r = review) {
-                            is ReviewState.Running -> "Analysing… ${r.done}/${r.total}"
+                            is ReviewState.Running -> "Full-game analysis ${r.done}/${r.total} — autoplay unlocks when done"
                             is ReviewState.Done ->
                                 "White ${"%.0f".format(r.result.whiteAccuracy)}% · Black ${"%.0f".format(r.result.blackAccuracy)}%"
                             is ReviewState.Failed -> r.message
@@ -1054,11 +1087,17 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { session.toggleReviewAutoplay(forward = false) }) {
+                IconButton(
+                    onClick = {
+                        if (session.reviewState is ReviewState.Running) return@IconButton
+                        session.toggleReviewAutoplay(forward = false)
+                    },
+                    enabled = session.reviewState !is ReviewState.Running
+                ) {
                     Icon(
-                        if (session.reviewAutoplaying) Icons.Default.Pause else Icons.Default.FastRewind,
+                        if (session.reviewAutoplaying) Icons.Default.Pause else Icons.Default.SkipPrevious,
                         contentDescription = "Autoplay back",
-                        tint = colors.accent
+                        tint = if (session.reviewState is ReviewState.Running) colors.textSecondary else colors.accent
                     )
                 }
                 IconButton(onClick = {
@@ -1078,11 +1117,17 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
                 }) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "Next", tint = colors.accent)
                 }
-                IconButton(onClick = { session.toggleReviewAutoplay(forward = true) }) {
+                IconButton(
+                    onClick = {
+                        if (session.reviewState is ReviewState.Running) return@IconButton
+                        session.toggleReviewAutoplay(forward = true)
+                    },
+                    enabled = session.reviewState !is ReviewState.Running
+                ) {
                     Icon(
-                        if (session.reviewAutoplaying) Icons.Default.Pause else Icons.Default.FastForward,
+                        if (session.reviewAutoplaying) Icons.Default.Pause else Icons.Default.SkipNext,
                         contentDescription = "Autoplay forward",
-                        tint = colors.accent
+                        tint = if (session.reviewState is ReviewState.Running) colors.textSecondary else colors.accent
                     )
                 }
             }
@@ -1112,6 +1157,8 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
 @Composable
 private fun SettingsTab(
     engine: EngineManager,
+    feedback: Feedback,
+    prefs: android.content.SharedPreferences,
     statusLabel: String,
     mode: EngineMode,
     profiles: List<UserProfile>,
@@ -1140,6 +1187,23 @@ private fun SettingsTab(
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            SectionLabel("SOUND")
+            var soundOn by remember { mutableStateOf(prefs.getBoolean("sound_enabled", true)) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Move sounds & haptics", color = colors.textPrimary)
+                Switch(
+                    checked = soundOn,
+                    onCheckedChange = {
+                        soundOn = it
+                        feedback.enabled = it
+                        prefs.edit().putBoolean("sound_enabled", it).apply()
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = colors.accent, checkedTrackColor = colors.accent.copy(alpha = 0.4f))
+                )
+            }
+        }
+
         GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             SectionLabel("ENGINE")
             Text(statusLabel, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)

@@ -64,7 +64,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
-    private val memory = LruCache<String, EngineEval>(6000)
+    private val memory = LruCache<String, EngineEval>(24000)
 
     private val _status = MutableStateFlow(EngineStatus("Starting…", false, null, EngineMode.AUTO))
     val status: StateFlow<EngineStatus> = _status
@@ -271,7 +271,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
     private suspend fun builtInAnalyze(pos: ChessBoardController, key: String, depth: Int, mpv: Int): EngineEval =
         withContext(Dispatchers.Default) {
             val ctx = coroutineContext
-            val d = if (pos.variant.standardRules) depth.coerceIn(2, 5) else depth.coerceIn(2, 6)
+            val d = if (pos.variant.standardRules) depth.coerceIn(2, 8) else depth.coerceIn(2, 7)
             val res = SimpleEngine.search(pos, d, 1_800, mpv, shouldStop = { !ctx.isActive })
             val lines = res.lines.map { EngineLine(it.uci, it.scoreCp, it.mateIn, it.pv) }
             val best = lines.firstOrNull()
@@ -447,7 +447,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
             if (!ok) { quit(); return "engine did not answer" }
             val cores = Runtime.getRuntime().availableProcessors()
             send("setoption name Threads value ${(cores - 1).coerceIn(1, 4)}")
-            send("setoption name Hash value 64")
+            send("setoption name Hash value 128")
             send("isready")
             if (!waitFor("readyok", 8_000)) { quit(); return "engine not ready" }
             return null

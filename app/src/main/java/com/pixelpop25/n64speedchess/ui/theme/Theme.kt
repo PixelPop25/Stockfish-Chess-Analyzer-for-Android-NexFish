@@ -30,11 +30,15 @@ val BlunderRed = Color(0xFFCA3431)
 
 /** Named palettes the user can pick in Settings. */
 enum class AppThemeMode(val label: String) {
+    CALM_WALNUT("Calm Walnut"),
     NEXFISH_DARK("NexFish Dark"),
     ARCADE_NEON("Arcade Neon"),
     OCEAN_TEAL("Ocean Teal"),
     ROYAL_PURPLE("Royal Purple"),
-    CALM_WALNUT("Calm Walnut"),
+    FOREST_GREEN("Forest Green"),
+    CRIMSON_NIGHT("Crimson Night"),
+    SLATE_BLUE("Slate Blue"),
+    SANDSTONE("Sandstone"),
     ROYAL_LIGHT("Royal Light")
 }
 
@@ -70,7 +74,9 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         textSecondary = Color(0xFF9BB0C9),
         success = Color(0xFF3DDC97),
         danger = Color(0xFFFF5C7A),
-        isDark = true
+        isDark = true,
+        boardLight = Color(0xFFB8E0C8),
+        boardDark = Color(0xFF2A4A3A)
     )
     AppThemeMode.ARCADE_NEON -> NexusColors(
         bg = Color(0xFF0A0A12),
@@ -83,7 +89,9 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         textSecondary = Color(0xFFB8A8D8),
         success = Color(0xFF39FF14),
         danger = Color(0xFFFF3B3B),
-        isDark = true
+        isDark = true,
+        boardLight = Color(0xFFE0B8F0),
+        boardDark = Color(0xFF3A2A50)
     )
     AppThemeMode.OCEAN_TEAL -> NexusColors(
         bg = Color(0xFF071A1C),
@@ -96,7 +104,9 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         textSecondary = Color(0xFF9BC9C6),
         success = Color(0xFF2EC4B6),
         danger = Color(0xFFE76F51),
-        isDark = true
+        isDark = true,
+        boardLight = Color(0xFFB8E0DC),
+        boardDark = Color(0xFF1A4A48)
     )
     AppThemeMode.ROYAL_PURPLE -> NexusColors(
         bg = Color(0xFF140B1F),
@@ -109,7 +119,9 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         textSecondary = Color(0xFFC4B0E0),
         success = Color(0xFF80ED99),
         danger = Color(0xFFF72585),
-        isDark = true
+        isDark = true,
+        boardLight = Color(0xFFE0D0F0),
+        boardDark = Color(0xFF3A2A55)
     )
     AppThemeMode.CALM_WALNUT -> NexusColors(
         bg = Color(0xFF1A1410),
@@ -122,7 +134,38 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         textSecondary = Color(0xFFB8A99A),
         success = Color(0xFF6B8E4E),
         danger = Color(0xFFB85C38),
-        isDark = true
+        isDark = true,
+        boardLight = Color(0xFFE8D0A9),
+        boardDark = Color(0xFFB58863)
+    )
+
+    AppThemeMode.FOREST_GREEN -> NexusColors(
+        bg = Color(0xFF0C1610), surface = Color(0xFF142018), card = Color(0xFF1C2A20),
+        border = Color(0xFF2E4034), accent = Color(0xFF7CB342), accentSoft = Color(0xFF558B2F),
+        textPrimary = Color(0xFFE8F5E9), textSecondary = Color(0xFFA5D6A7),
+        success = Color(0xFF7CB342), danger = Color(0xFFE57373), isDark = true,
+        boardLight = Color(0xFFC8E6C9), boardDark = Color(0xFF2E5A3A)
+    )
+    AppThemeMode.CRIMSON_NIGHT -> NexusColors(
+        bg = Color(0xFF1A0A0C), surface = Color(0xFF241014), card = Color(0xFF2E161A),
+        border = Color(0xFF4A2028), accent = Color(0xFFEF5350), accentSoft = Color(0xFFC62828),
+        textPrimary = Color(0xFFFFEBEE), textSecondary = Color(0xFFEF9A9A),
+        success = Color(0xFF81C784), danger = Color(0xFFEF5350), isDark = true,
+        boardLight = Color(0xFFFFCDD2), boardDark = Color(0xFF5D2A30)
+    )
+    AppThemeMode.SLATE_BLUE -> NexusColors(
+        bg = Color(0xFF0D1117), surface = Color(0xFF161B22), card = Color(0xFF1C2330),
+        border = Color(0xFF30363D), accent = Color(0xFF58A6FF), accentSoft = Color(0xFF1F6FEB),
+        textPrimary = Color(0xFFE6EDF3), textSecondary = Color(0xFF8B949E),
+        success = Color(0xFF3FB950), danger = Color(0xFFF85149), isDark = true,
+        boardLight = Color(0xFFC9D1D9), boardDark = Color(0xFF2D4A6F)
+    )
+    AppThemeMode.SANDSTONE -> NexusColors(
+        bg = Color(0xFF1C1814), surface = Color(0xFF26201A), card = Color(0xFF302820),
+        border = Color(0xFF4A3E32), accent = Color(0xFFD4A574), accentSoft = Color(0xFFA67C52),
+        textPrimary = Color(0xFFF5EDE4), textSecondary = Color(0xFFC4B5A0),
+        success = Color(0xFF8FBC8F), danger = Color(0xFFCD5C5C), isDark = true,
+        boardLight = Color(0xFFE8D5B7), boardDark = Color(0xFF8B6914)
     )
     AppThemeMode.ROYAL_LIGHT -> NexusColors(
         bg = Color(0xFFF7F1E5),
@@ -135,13 +178,15 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         textSecondary = Color(0xFF6B5B4B),
         success = Color(0xFF4A7C3F),
         danger = Color(0xFFA04030),
-        isDark = false
+        isDark = false,
+        boardLight = Color(0xFFF0E6D0),
+        boardDark = Color(0xFFB58863)
     )
 }
 
 @Composable
 fun N64SpeedchessTheme(
-    themeMode: AppThemeMode = AppThemeMode.NEXFISH_DARK,
+    themeMode: AppThemeMode = AppThemeMode.CALM_WALNUT,
     content: @Composable () -> Unit
 ) {
     val colors = colorsFor(themeMode)

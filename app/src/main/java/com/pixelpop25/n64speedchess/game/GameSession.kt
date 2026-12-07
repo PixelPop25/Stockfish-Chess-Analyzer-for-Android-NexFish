@@ -78,7 +78,7 @@ class GameSession(
     var matchState by mutableStateOf(MatchState.SETUP); private set
     var colorChoice by mutableStateOf(ColorChoice.WHITE)
     var humanColor by mutableStateOf(PieceColor.WHITE); private set
-    var engineElo by mutableIntStateOf(1500)
+    var engineElo by mutableIntStateOf(3200)
     /** When set, the engine side plays in this legend's style. */
     var opponentBot by mutableStateOf<com.pixelpop25.n64speedchess.chess.LegendBot?>(null)
     var timeControl by mutableStateOf(TimeControl.BLITZ_3_2)
@@ -181,13 +181,17 @@ class GameSession(
 
     /** Validated suggestions: every move is checked against the position on the board right now. */
     fun suggestions(): List<Suggestion> {
+        // Strictly bound to the live position key so we never show "ghost" moves from a prior board
         val e = evalForCurrent() ?: return emptyList()
         val out = ArrayList<Suggestion>()
         for (l in e.lines) {
+            if (l.uci.isBlank()) continue
+            // Must still be legal in the current board
+            if (controller.findLegalMove(l.uci) == null && !controller.isLegalUci(l.uci)) continue
             val english = MoveLanguage.describe(controller, l.uci) ?: continue
             val pvText = MoveLanguage.numberedLine(controller, l.pv, 6)
             out.add(Suggestion(l.uci, english, com.pixelpop25.n64speedchess.engine.EvalText.score(l.scoreCp, l.mateIn), pvText))
-            if (out.size >= 3) break
+            if (out.size >= 7) break
         }
         return out
     }
@@ -326,9 +330,12 @@ class GameSession(
         val uciForClass = playedUci ?: controller.moveHistoryUci.lastOrNull()
         if (uciForClass != null && !teachingMode) classifyPlayedMove(uciForClass)
 
-        // engine to move in a running match: it needs the CPU, so skip live analysis for now
-        val engineToMove = matchState == MatchState.RUNNING && controller.activeColor != humanColor && !branchMode
-        if (!engineToMove) requestAnalysis()
+        // Drop stale eval immediately so the UI never shows ghost suggestions from the previous board
+        liveEval = null
+
+        // Always analyse the new position (free play AND vs-engine). Engine search uses a board snapshot
+        // so concurrent analysis is safe; human-side suggestions stay live.
+        requestAnalysis()
 
         if (premove != null && matchState == MatchState.RUNNING && controller.activeColor == humanColor) {
             val (a, b) = premove!!
@@ -417,13 +424,14 @@ class GameSession(
                 val bot = opponentBot
                 val mv = if (bot != null) {
                     // Strong multi-PV analysis, then style-pick like the legend
-                    val e = engine.analyze(snapshot, depth = 14, multiPv = 5)
+                    val e = engine.analyze(snapshot, depth = 16, multiPv = 5)
                     val lines = e.lines.map { it.uci to it.scoreCp }
                     com.pixelpop25.n64speedchess.chess.LegendStylePicker.pickUci(
                         bot, lines, snapshot.activeColor, snapshot.moveHistoryUci.size, snapshot.toFen()
                     ) ?: e.bestMove.ifBlank { null }
                 } else {
-                    engine.chooseMove(snapshot, engineElo, thinkTimeMs())
+                    // Slider controls general vs-engine strength (default 3200 = full strength)
+                    engine.chooseMove(snapshot, engineElo, thinkTimeMs().coerceAtLeast(400))
                 }
                 val spent = (System.nanoTime() - t0) / 1_000_000
                 if (spent < 400) delay(400 - spent)
@@ -457,14 +465,37 @@ class GameSession(
     fun engineMoveNow() {
         if (matchState == MatchState.RUNNING || matchState == MatchState.SETUP || controller.isGameOver || previewing) return
         if (engineJob?.isActive == true) return
+        // Instant path: if we already have a max-strength analysis for THIS position, play its best move
+        val ready = evalForCurrent()?.bestMove?.takeIf { it.isNotBlank() && controller.isLegalUci(it) }
+        if (ready != null) {
+            captureEvalBeforeMove()
+            val m = controller.findLegalMove(ready)
+            if (m != null && controller.makeMove(m)) {
+                lastFrom = m.fr to m.fc; lastTo = m.tr to m.tc
+                afterMove(playedUci = ready)
+                return
+            }
+            if (controller.applyUciMove(ready)) {
+                if (ready.length >= 4) {
+                    fun sq(s: String): Sq? {
+                        if (s.length < 2) return null
+                        val c = s[0] - 'a'; val r = 8 - (s[1] - '0')
+                        return if (c in 0..7 && r in 0..7) r to c else null
+                    }
+                    lastFrom = sq(ready.substring(0, 2)); lastTo = sq(ready.substring(2, 4))
+                }
+                afterMove(playedUci = ready)
+                return
+            }
+        }
         analysisJob?.cancel()
         val snapshot = controller.copyForSearch()
         val key = currentKey()
         thinking = true
         engineJob = scope.launch {
             try {
-                // Full strength for the "Engine Move" button — Elo slider only limits vs-engine matches
-                val mv = engine.chooseMove(snapshot, elo = 2800, timeMs = 2500)
+                // Full strength fallback when no live analysis is ready yet
+                val mv = engine.chooseMove(snapshot, elo = 3200, timeMs = 2500)
                 if (mv != null && currentKey() == key) {
                     val m = controller.findLegalMove(mv)
                     if (m != null) {
@@ -502,7 +533,19 @@ class GameSession(
         val key = currentKey()
         analysisJob = scope.launch {
             try {
-                val e = engine.analyze(snap, depth = 14, multiPv = 5)
+                var e = engine.analyze(snap, depth = 14, multiPv = 7)
+                // Online APIs often return a single line — fill multipv from the built-in engine so the UI shows 5–7 ideas
+                if (e.lines.size < 3 && snap.variant.standardRules) {
+                    val local = engine.analyze(snap, depth = 10, multiPv = 7, allowOnline = false)
+                    if (local.lines.size > e.lines.size) {
+                        e = e.copy(
+                            lines = (listOfNotNull(e.lines.firstOrNull()) + local.lines)
+                                .distinctBy { it.uci.take(4) }
+                                .take(7),
+                            multiPv = 7
+                        )
+                    }
+                }
                 if (currentKey() == key) liveEval = e
             } catch (ce: CancellationException) {
                 throw ce
@@ -1038,6 +1081,8 @@ class GameSession(
             stopReviewAutoplay()
             return
         }
+        // Wait for full-game analysis so eval / classifications are ready during autoplay
+        if (reviewState is ReviewState.Running) return
         reviewAutoplaying = true
         reviewAutoJob = scope.launch {
             try {
