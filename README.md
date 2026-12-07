@@ -9,7 +9,7 @@ Modern phones are almost always online, so:
 - **Default**: Online Stockfish APIs (stockfish.online + chess-api.com fallback). Strong enough for analysis and engine games.
 - **Optional Offline**: Load a local Stockfish binary (ARM64) via Storage Access Framework if you want true offline play or higher depth.
 
-No paid APIs. No cloud accounts required for core features. APK stays small.
+No Ads. No paid APIs. No cloud accounts required for core features. APK stays small.
 
 ## Features
 
@@ -19,12 +19,6 @@ No paid APIs. No cloud accounts required for core features. APK stays small.
 - Multi-profile local storage (Room)
 - Glass / modern Compose UI
 - GitHub Actions CI that produces installable debug APKs
-
-## How to get an APK
-
-1. Push this repo to GitHub.
-2. Go to **Actions** → the "Android Build" workflow runs automatically (or trigger it manually).
-3. Download the **N64Speedchess-debug** artifact and sideload it.
 
 ## Offline Engine (optional)
 
