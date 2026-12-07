@@ -2,7 +2,7 @@ name: Build N64 Speedchess APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, "copilot/**" ]
   workflow_dispatch:
 
 permissions:
