@@ -18,8 +18,7 @@ No paid APIs. No cloud accounts required for core features. APK stays small.
 - Adaptive engine sparring (Elo-limited)
 - Multi-profile local storage (Room)
 - Glass / modern Compose UI
-- GitHub Actions CI that produces installable debug APKs
-
+  
 ## How to get an APK
 
 1. Push this repo to GitHub.
@@ -32,18 +31,5 @@ No paid APIs. No cloud accounts required for core features. APK stays small.
 2. In the app choose "Select Stockfish Folder" and pick the folder that contains the binary (and any `.nnue` files).
 3. The app copies it into private storage and runs it via UCI.
 
-## Project Structure
-
-```
-n64speedchess/
-├── app/src/main/java/com/pixelpop25/n64speedchess/
-│   ├── MainActivity.kt
-│   ├── engine/EngineManager.kt      ← Online + Offline Stockfish
-│   ├── chess/                       ← Board, PGN parser, models
-│   ├── data/AppDatabase.kt          ← Multi-profile Room DB
-│   └── ui/
-├── .github/workflows/android-build.yml
-└── README.md
-```
 
 Built with Kotlin + Jetpack Compose + Room.
