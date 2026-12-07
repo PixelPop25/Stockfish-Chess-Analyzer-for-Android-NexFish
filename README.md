@@ -1,4 +1,4 @@
-# NexFish — Stockfish Chess Engine app for Your Phone
+# NexFish — Stockfish Chess Engine on your Phone
 
 Lightweight Android chess app focused on analysis, sparring, puzzles, and training.
 
