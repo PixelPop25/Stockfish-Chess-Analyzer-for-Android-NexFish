@@ -1,4 +1,4 @@
-# N64 Speedchess — Hybrid Online / Offline Chess Suite
+# N64 Speedchess — Runs Stockfish Chess Engine on Your Phone
 
 Lightweight Android chess app focused on analysis, sparring, puzzles, and training.
 
@@ -26,18 +26,5 @@ No Ads. No paid APIs. No cloud accounts required for core features. APK stays sm
 2. In the app choose "Select Stockfish Folder" and pick the folder that contains the binary (and any `.nnue` files).
 3. The app copies it into private storage and runs it via UCI.
 
-## Project Structure
-
-```
-n64speedchess/
-├── app/src/main/java/com/pixelpop25/n64speedchess/
-│   ├── MainActivity.kt
-│   ├── engine/EngineManager.kt      ← Online + Offline Stockfish
-│   ├── chess/                       ← Board, PGN parser, models
-│   ├── data/AppDatabase.kt          ← Multi-profile Room DB
-│   └── ui/
-├── .github/workflows/android-build.yml
-└── README.md
-```
-
-Built with Kotlin + Jetpack Compose + Room.
+## Disclaimer 
+The app is not intended for cheating in chess. Govern yourself accordingly.
