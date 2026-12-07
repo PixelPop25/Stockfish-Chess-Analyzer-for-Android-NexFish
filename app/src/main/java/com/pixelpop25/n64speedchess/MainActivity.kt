@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-enum class AppScreen { PLAY, ACADEMY, PUZZLES, GAMES, SETTINGS }
+enum class AppScreen { PLAY, ACADEMY, GAMES, SETTINGS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,7 +97,6 @@ fun NexusApp(
     // Separate board instances so switching tabs never wipes the other tab's state
     val playSession = remember { GameSession(scope, engine, feedback) }
     val academySession = remember { GameSession(scope, engine, feedback) }
-    val puzzlesSession = remember { GameSession(scope, engine, feedback) }
     val gamesSession = remember { GameSession(scope, engine, feedback) }
     DisposableEffect(Unit) {
         onDispose {
@@ -163,7 +162,6 @@ fun NexusApp(
                 val tabs = listOf(
                     Tab(AppScreen.PLAY, "Play", Icons.Default.SportsEsports),
                     Tab(AppScreen.ACADEMY, "Academy", Icons.Default.School),
-                    Tab(AppScreen.PUZZLES, "Puzzles", Icons.Default.Extension),
                     Tab(AppScreen.GAMES, "Games", Icons.Default.ContentPaste),
                     Tab(AppScreen.SETTINGS, "Settings", Icons.Default.Settings)
                 )
@@ -189,7 +187,6 @@ fun NexusApp(
             when (screen) {
                 AppScreen.PLAY -> PlayTab(playSession, colors)
                 AppScreen.ACADEMY -> AcademyTab(academySession, colors)
-                AppScreen.PUZZLES -> PuzzlesTab(puzzlesSession, colors)
                 AppScreen.GAMES -> GamesTab(gamesSession, colors)
                                 AppScreen.SETTINGS -> SettingsTab(
                     engine = engine,
@@ -260,23 +257,46 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         )
     }
 
-    // Promotion picker
+    // On-board style promotion strip (piece images, not round text buttons)
     session.pendingPromotion?.let { promo ->
-        AlertDialog(
-            onDismissRequest = { },
-            confirmButton = {},
-            title = { Text("Promote to", color = colors.textPrimary) },
-            text = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    promo.choices.forEach { t ->
-                        Button(onClick = { session.choosePromotion(t) }) {
-                            Text(t.name.lowercase().replaceFirstChar { it.uppercase() })
+        val color = session.controller.activeColor  // after move attempt colour may already flipped - use promo side
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.card)
+                .border(1.dp, colors.accent, RoundedCornerShape(12.dp))
+                .padding(10.dp)
+        ) {
+            Column {
+                Text("Promote — choose a piece", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    promo.choices.forEach { pt ->
+                        val side = session.controller.board[promo.from.first][promo.from.second]?.color ?: session.humanColor
+                        val piece = com.pixelpop25.n64speedchess.chess.ChessPiece.of(pt, side)
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surface)
+                                .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                                .clickable { session.choosePromotion(pt) }
+                                .padding(4.dp)
+                        ) {
+                            androidx.compose.foundation.Image(
+                                painter = androidx.compose.ui.res.painterResource(
+                                    com.pixelpop25.n64speedchess.ui.components.PieceImages.res(piece)
+                                ),
+                                contentDescription = pt.name,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     }
                 }
-            },
-            containerColor = colors.card
-        )
+            }
+        }
     }
 
     Column(
@@ -409,24 +429,33 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         }
 
         Spacer(Modifier.height(12.dp))
-        GlassCard(Modifier.fillMaxWidth()) {
+        GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
             SectionLabel("ENGINE SUGGESTIONS")
             if (suggestions.isEmpty()) {
                 Text(if (session.thinking) "Thinking…" else "Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
             } else {
-                suggestions.forEach { s ->
-                    Surface(
-                        color = colors.surface,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                            .clickable { session.playSuggestion(s) }
+                suggestions.forEachIndexed { idx, s ->
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = true,
+                        enter = androidx.compose.animation.fadeIn(
+                            animationSpec = androidx.compose.animation.core.tween(180, delayMillis = idx * 40)
+                        ) + androidx.compose.animation.expandVertically(
+                            animationSpec = androidx.compose.animation.core.tween(180, delayMillis = idx * 40)
+                        )
                     ) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text("${s.english}  ·  ${s.score}", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                            if (s.line.isNotBlank()) {
-                                Text(s.line, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Surface(
+                            color = colors.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .clickable { session.playSuggestion(s) }
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Text("${s.english}  ·  ${s.score}", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                if (s.line.isNotBlank()) {
+                                    Text(s.line, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }
@@ -592,7 +621,7 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
         status = "Watching ${op.eco} ${op.name}"
         autoplayJob = scope.launch {
             for (san in op.san) {
-                delay(1500)
+                delay(1300)
                 if (!session.applySanRefresh(san)) {
                     status = "Could not play $san — stopped"
                     break
@@ -693,6 +722,7 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
             premove = null,
             arrows = emptyList(),
             interactive = training,
+            moveAnimMs = 280,
             onTap = { r, c -> session.onSquareTap(r, c) },
             modifier = Modifier.fillMaxWidth()
         )
@@ -753,162 +783,6 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
 }
 
 @Composable
-private fun PuzzlesTab(session: GameSession, colors: NexusColors) {
-    var puzzle by remember { mutableStateOf(PuzzleBank.random()) }
-    var status by remember { mutableStateOf(puzzle.theme) }
-    var score by remember { mutableIntStateOf(0) }
-    var hintsUsed by remember { mutableIntStateOf(0) }
-    var showHint by remember { mutableStateOf(false) }
-    var streak by remember { mutableIntStateOf(0) }
-    var justSolved by remember { mutableStateOf(false) }
-    var wrongFlash by remember { mutableStateOf(false) }
-    val boardVersion = session.version
-    val scope = rememberCoroutineScope()
-
-    fun loadPuzzle(p: ChessPuzzle) {
-        puzzle = p
-        status = p.theme
-        hintsUsed = 0
-        showHint = false
-        wrongFlash = false
-        session.changeVsEngine(false)
-        session.loadPosition(p.fen)
-        session.refreshBoard()
-    }
-
-    fun nextPuzzle() {
-        justSolved = false
-        loadPuzzle(PuzzleBank.next(puzzle.id))
-    }
-
-    LaunchedEffect(Unit) { loadPuzzle(puzzle) }
-
-    // Auto-advance after a successful solve
-    LaunchedEffect(justSolved) {
-        if (justSolved) {
-            delay(1400)
-            nextPuzzle()
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            GlassCard(Modifier.fillMaxWidth(), pulse = streak >= 3) {
-                Text("PUZZLES", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                Text(status, color = colors.textPrimary, fontSize = 14.sp)
-                Text(
-                    "Score $score · Streak $streak · ${PuzzleBank.puzzles.size} in bank · Hints $hintsUsed",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp
-                )
-                if (showHint) {
-                    val hint = puzzle.accept.firstOrNull()
-                        ?: PuzzleChecker.solution(puzzle, session.controller, puzzle.mateIn)
-                    Text(
-                        if (hint != null) "Hint: try ${hint.take(4)}…" else "Hint: checks and captures first",
-                        color = colors.accent,
-                        fontSize = 12.sp
-                    )
-                }
-                if (wrongFlash) {
-                    Text("Wrong move — try again or skip", color = colors.danger, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                }
-                if (justSolved) {
-                    Text("Solved!", color = colors.success, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Box {
-                ChessBoardView(
-                    controller = session.controller,
-                    version = boardVersion,
-                    flipped = puzzle.playerColor == PieceColor.BLACK,
-                    selected = session.selected,
-                    targets = session.targets,
-                    lastFrom = session.lastFrom,
-                    lastTo = session.lastTo,
-                    premove = null,
-                    arrows = emptyList(),
-                    interactive = !justSolved,
-                    onTap = { r, c -> session.onSquareTap(r, c) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (justSolved) {
-                    // Green cup / trophy in bottom-right of board
-                    Text(
-                        "🏆",
-                        fontSize = 42.sp,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(12.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        val uci = session.controller.moveHistoryUci.lastOrNull()
-                        if (uci == null) {
-                            status = "Make a move first"
-                            return@Button
-                        }
-                        val acceptHit = puzzle.accept.any {
-                            it.take(4).equals(uci.take(4), ignoreCase = true)
-                        }
-                        val snap = session.controller.copyForSearch()
-                        val ok = acceptHit || when (val v = PuzzleChecker.judge(puzzle, snap, uci, puzzle.mateIn)) {
-                            is PuzzleVerdict.Correct -> {
-                                if (!v.solved && v.reply != null) {
-                                    session.applyUciRefresh(v.reply)
-                                    status = "Good — keep going"
-                                    return@Button
-                                }
-                                true
-                            }
-                            PuzzleVerdict.Wrong -> false
-                        }
-                        if (ok) {
-                            val pts = (3 - hintsUsed).coerceAtLeast(1)
-                            score += pts
-                            streak++
-                            status = "Correct! +$pts pts"
-                            wrongFlash = false
-                            justSolved = true
-                        } else {
-                            streak = 0
-                            wrongFlash = true
-                            status = "Wrong move"
-                            // undo so they can try again
-                            session.undoRefresh()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
-                ) { Text("Check", color = if (colors.isDark) colors.bg else Color.White) }
-                OutlinedButton(onClick = {
-                    if (hintsUsed < 2) {
-                        hintsUsed++
-                        showHint = true
-                        score = (score - 1).coerceAtLeast(0)
-                        status = "Hint used (−1 pt)"
-                    } else status = "No more hints"
-                }) { Text("Hint (−1)", color = colors.textSecondary) }
-                OutlinedButton(onClick = {
-                    streak = 0
-                    nextPuzzle()
-                }) { Text("Skip", color = colors.textSecondary) }
-            }
-            Text(
-                "Bank of ${PuzzleBank.puzzles.size} puzzles · Clean solve = 3 pts · hint = −1",
-                color = colors.textSecondary,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun GamesTab(session: GameSession, colors: NexusColors) {
     var text by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -936,7 +810,32 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-        if (!teaching) {
+        if (session.importLoading) {
+            GlassCard(Modifier.fillMaxWidth().padding(vertical = 40.dp), pulse = true) {
+                Text("ANALYSING GAME", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    session.importProgress.ifBlank { "Working…" },
+                    color = colors.textPrimary,
+                    fontSize = 14.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                when (val r = session.reviewState) {
+                    is ReviewState.Running -> Text(
+                        "${r.done} / ${r.total} positions",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp
+                    )
+                    else -> {}
+                }
+                Text(
+                    "Full analysis runs before the board opens so autoplay has every eval ready.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+        } else if (!teaching) {
             GlassCard(Modifier.fillMaxWidth()) {
                 Text("Paste your game", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 Spacer(Modifier.height(10.dp))
@@ -969,7 +868,7 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
                                 variant = GameVariant.STANDARD,
                                 openingHint = opening
                             )
-                            status = "Loaded ${game.moves.size} moves — step through to learn"
+                            status = "Analysing ${game.moves.size} moves… board opens when ready"
                         } catch (e: Exception) {
                             status = "Parse error: ${e.message}"
                         }

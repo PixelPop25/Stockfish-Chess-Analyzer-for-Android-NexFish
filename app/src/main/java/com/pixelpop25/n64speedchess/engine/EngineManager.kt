@@ -251,9 +251,10 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
     }
 
     private fun analysisCapMs(depth: Int): Long = when {
-        depth <= 10 -> 600
-        depth <= 14 -> 1500
-        else -> 4000
+        depth <= 8 -> 350
+        depth <= 12 -> 700
+        depth <= 16 -> 1200
+        else -> 2000
     }
 
     private fun terminal(key: String, r: GameResult): EngineEval {
@@ -272,7 +273,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
         withContext(Dispatchers.Default) {
             val ctx = coroutineContext
             val d = if (pos.variant.standardRules) depth.coerceIn(2, 8) else depth.coerceIn(2, 7)
-            val res = SimpleEngine.search(pos, d, 1_800, mpv, shouldStop = { !ctx.isActive })
+            val res = SimpleEngine.search(pos, d, 1_200, mpv, shouldStop = { !ctx.isActive })
             val lines = res.lines.map { EngineLine(it.uci, it.scoreCp, it.mateIn, it.pv) }
             val best = lines.firstOrNull()
             EngineEval(key, best?.scoreCp ?: 0, best?.mateIn, lines, res.depth, "Built-in engine", mpv)
@@ -446,8 +447,8 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
             } ?: false
             if (!ok) { quit(); return "engine did not answer" }
             val cores = Runtime.getRuntime().availableProcessors()
-            send("setoption name Threads value ${(cores - 1).coerceIn(1, 4)}")
-            send("setoption name Hash value 128")
+            send("setoption name Threads value ${(cores).coerceIn(2, 8)}")
+            send("setoption name Hash value 256")
             send("isready")
             if (!waitFor("readyok", 8_000)) { quit(); return "engine not ready" }
             return null

@@ -121,6 +121,8 @@ class GameSession(
     var currentMoveNote by mutableStateOf(""); private set
     /** True while an imported game is being analysed / stepped through. */
     var teachingMode by mutableStateOf(false); private set
+    var importLoading by mutableStateOf(false); private set
+    var importProgress by mutableStateOf("" ); private set
     var reviewAutoplaying by mutableStateOf(false); private set
     /** Square of the piece that just moved (for glyph overlay). */
     var classGlyphSq by mutableStateOf<Sq?>(null); private set
@@ -533,10 +535,10 @@ class GameSession(
         val key = currentKey()
         analysisJob = scope.launch {
             try {
-                var e = engine.analyze(snap, depth = 14, multiPv = 7)
+                var e = engine.analyze(snap, depth = 10, multiPv = 5)
                 // Online APIs often return a single line — fill multipv from the built-in engine so the UI shows 5–7 ideas
                 if (e.lines.size < 3 && snap.variant.standardRules) {
-                    val local = engine.analyze(snap, depth = 10, multiPv = 7, allowOnline = false)
+                    val local = engine.analyze(snap, depth = 8, multiPv = 5, allowOnline = false)
                     if (local.lines.size > e.lines.size) {
                         e = e.copy(
                             lines = (listOfNotNull(e.lines.firstOrNull()) + local.lines)
@@ -876,7 +878,7 @@ class GameSession(
         reviewState = ReviewState.Running(0, ucis.size + 1)
         reviewJob = scope.launch {
             try {
-                val result = ReviewRunner.run(engine, variant, startFen, ucis, sans, depth = 12) { d, t ->
+                val result = ReviewRunner.run(engine, variant, startFen, ucis, sans, depth = 10) { d, t ->
                     reviewState = ReviewState.Running(d, t)
                 }
                 reviewState = ReviewState.Done(result)
@@ -909,79 +911,96 @@ class GameSession(
         openingHint: String = ""
     ) {
         cancelAll()
-        teachingMode = true
+        // Analyse the whole game BEFORE the board is shown
+        importLoading = true
+        importProgress = "Parsing moves…"
+        teachingMode = false
         branchMode = false
         vsEngine = false
         matchState = MatchState.FREE
         gameEnd = null
         gameEndHidden = false
-        reviewState = ReviewState.Idle
+        reviewState = ReviewState.Running(0, 1)
         importedSans = sans
         importedOpening = openingHint
         importedStartFen = startFen?.takeIf { it.isNotBlank() } ?: com.pixelpop25.n64speedchess.chess.STANDARD_FEN
         importedVariant = variant
         reviewedMoves = emptyList()
         currentMoveClass = null
-        currentMoveNote = if (openingHint.isNotBlank()) "Opening: $openingHint" else "Game loaded — step through moves"
+        currentMoveNote = "Analysing game…"
         classGlyphSq = null
         reviewPly = 0
-
-        controller.resetBoard(variant)
-        if (startFen != null && startFen.isNotBlank()) controller.loadFen(startFen)
-        // Apply all moves once to capture UCIs, then rewind to start
-        val ucis = ArrayList<String>()
-        for (san in sans) {
-            val before = controller.moveHistoryUci.size
-            if (!controller.applySanMove(san)) break
-            val after = controller.moveHistoryUci
-            if (after.size > before) ucis.add(after.last())
-        }
-        importedUcis = ucis
-        // Rewind to start
-        controller.resetBoard(variant)
-        if (startFen != null && startFen.isNotBlank()) controller.loadFen(startFen)
-        resetBoardState()
-        lastFrom = null; lastTo = null
+        liveEval = null
         bump()
-        requestAnalysis()
 
-        // Detect opening name if not provided
-        if (openingHint.isBlank() && sans.isNotEmpty()) {
-            val matched = com.pixelpop25.n64speedchess.chess.OpeningBook.openings.firstOrNull { op ->
-                op.san.size <= sans.size && op.san.indices.all { i ->
-                    op.san[i].equals(sans[i], ignoreCase = true) ||
-                        op.san[i].replace("+", "").replace("#", "")
-                            .equals(sans[i].replace("+", "").replace("#", ""), ignoreCase = true)
+        reviewJob = scope.launch {
+            try {
+                importProgress = "Replaying moves…"
+                val probe = ChessBoardController(variant, autoInit = false)
+                if (startFen != null && startFen.isNotBlank()) probe.loadFen(startFen)
+                else probe.resetBoard(variant)
+                val ucis = ArrayList<String>()
+                for (san in sans) {
+                    val before = probe.moveHistoryUci.size
+                    if (!probe.applySanMove(san)) break
+                    val after = probe.moveHistoryUci
+                    if (after.size > before) ucis.add(after.last())
                 }
-            }
-            if (matched != null) {
-                importedOpening = "${matched.eco} ${matched.name}"
-                currentMoveNote = "Opening: ${matched.eco} ${matched.name}"
-            }
-        }
+                importedUcis = ucis
+                importProgress = "Deep analysis 0/${ucis.size + 1}"
 
-        // Kick off full review analysis in background
-        if (ucis.size >= 1) {
-            reviewState = ReviewState.Running(0, ucis.size + 1)
-            reviewJob = scope.launch {
-                try {
-                    val result = ReviewRunner.run(
-                        engine, variant, importedStartFen, ucis,
-                        sans.take(ucis.size), depth = 12
-                    ) { d, t -> reviewState = ReviewState.Running(d, t) }
-                    reviewedMoves = result.moves
-                    reviewState = ReviewState.Done(result)
-                    // Refresh note for current ply if we're still on it
-                    applyReviewNoteForPly(reviewPly)
-                    bump()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    reviewState = ReviewState.Failed(e.message ?: "Review failed")
+                val fen = importedStartFen
+                val result = ReviewRunner.run(
+                    engine, variant, fen, ucis, sans.take(ucis.size), depth = 10
+                ) { d, total ->
+                    reviewState = ReviewState.Running(d, total)
+                    importProgress = "Deep analysis $d/$total"
                 }
+                reviewedMoves = result.moves
+                reviewState = ReviewState.Done(result)
+
+                // Opening detection
+                if (openingHint.isBlank() && sans.isNotEmpty()) {
+                    val matched = com.pixelpop25.n64speedchess.chess.OpeningBook.openings.firstOrNull { op ->
+                        op.san.size <= sans.size && op.san.indices.all { i ->
+                            op.san[i].replace("+", "").replace("#", "")
+                                .equals(sans[i].replace("+", "").replace("#", ""), ignoreCase = true)
+                        }
+                    }
+                    if (matched != null) {
+                        importedOpening = "${matched.eco} ${matched.name}"
+                    }
+                }
+
+                // Now reveal the board at ply 0 with analysis ready
+                controller.resetBoard(variant)
+                if (startFen != null && startFen.isNotBlank()) controller.loadFen(startFen)
+                resetBoardState()
+                lastFrom = null; lastTo = null
+                reviewPly = 0
+                teachingMode = true
+                currentMoveNote = if (importedOpening.isNotBlank()) "Opening: $importedOpening" else "Analysis complete — step through moves"
+                importLoading = false
+                importProgress = ""
+                bump()
+                requestAnalysis()
+            } catch (ce: CancellationException) {
+                importLoading = false
+                importProgress = ""
+                throw ce
+            } catch (e: Exception) {
+                reviewState = ReviewState.Failed(e.message ?: "Review failed")
+                importLoading = false
+                importProgress = e.message ?: "Failed"
+                teachingMode = true // still show board so user isn't stuck
+                controller.resetBoard(variant)
+                if (startFen != null && startFen.isNotBlank()) controller.loadFen(startFen)
+                resetBoardState()
+                bump()
             }
         }
     }
+
 
     fun reviewGoTo(ply: Int) {
         if (!teachingMode) return

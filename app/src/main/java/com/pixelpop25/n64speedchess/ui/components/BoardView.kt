@@ -1,5 +1,8 @@
 package com.pixelpop25.n64speedchess.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,7 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,27 +41,28 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pixelpop25.n64speedchess.chess.ChessBoardController
+import com.pixelpop25.n64speedchess.chess.ChessPiece
 import com.pixelpop25.n64speedchess.chess.Sq
 import com.pixelpop25.n64speedchess.game.BoardArrow
 import com.pixelpop25.n64speedchess.ui.theme.BoardCheckRed
-import com.pixelpop25.n64speedchess.ui.theme.BoardDarkSquare
 import com.pixelpop25.n64speedchess.ui.theme.BoardLastMove
 import com.pixelpop25.n64speedchess.ui.theme.BoardLegalDot
-import com.pixelpop25.n64speedchess.ui.theme.BoardLightSquare
-import com.pixelpop25.n64speedchess.ui.theme.BoardPremoveTint
 import com.pixelpop25.n64speedchess.ui.theme.BoardSelected
+import com.pixelpop25.n64speedchess.ui.theme.BoardPremoveTint
 import com.pixelpop25.n64speedchess.ui.theme.LocalNexusColors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * The chessboard. Layers, bottom to top: squares + highlights, piece bitmaps, arrows,
- * classification glyph, branch tint, touch, overlay.
+ * Chessboard with sliding piece animation on the last move.
  */
 @Composable
 fun ChessBoardView(
@@ -69,17 +78,39 @@ fun ChessBoardView(
     interactive: Boolean,
     onTap: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
-    /** Soft veil when exploring a what-if branch. */
     branchTint: Boolean = false,
-    /** Classification glyph (e.g. !! ??) drawn on [glyphSq]. */
     glyphSq: Sq? = null,
     glyph: String? = null,
     glyphColor: Color? = null,
+    /** Duration of the sliding piece animation in ms. */
+    moveAnimMs: Int = 180,
     overlay: @Composable BoxScope.() -> Unit = {}
 ) {
     val colors = LocalNexusColors.current
     val tap = rememberUpdatedState(onTap)
     val shape = RoundedCornerShape(10.dp)
+
+    // Animate the moving piece from lastFrom → lastTo
+    val progress = remember { Animatable(1f) }
+    var animPiece by remember { mutableStateOf<ChessPiece?>(null) }
+    var animFrom by remember { mutableStateOf<Sq?>(null) }
+    var animTo by remember { mutableStateOf<Sq?>(null) }
+
+    LaunchedEffect(lastFrom, lastTo, version) {
+        if (lastFrom != null && lastTo != null) {
+            // Piece already sits on lastTo in the model — animate a copy from from→to
+            animPiece = controller.board[lastTo.first][lastTo.second]
+            animFrom = lastFrom
+            animTo = lastTo
+            progress.snapTo(0f)
+            progress.animateTo(1f, animationSpec = tween(moveAnimMs, easing = FastOutSlowInEasing))
+            animPiece = null
+            animFrom = null
+            animTo = null
+        }
+    }
+
+    val animating = animPiece != null && animFrom != null && animTo != null && progress.value < 0.999f
 
     Box(
         modifier = modifier
@@ -98,7 +129,7 @@ fun ChessBoardView(
                 }
             }
     ) {
-        // ---- squares, highlights, legal-move markers
+        // squares + highlights
         Canvas(Modifier.fillMaxSize()) {
             @Suppress("UNUSED_VARIABLE") val redraw = version
             val s = size.width / 8f
@@ -129,7 +160,7 @@ fun ChessBoardView(
             }
         }
 
-        // ---- piece artwork + coordinates
+        // static pieces (hide destination while sliding)
         Column(Modifier.fillMaxSize()) {
             for (dr in 0..7) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -139,8 +170,9 @@ fun ChessBoardView(
                         val piece = controller.board[r][c]
                         val light = (r + c) % 2 == 0
                         val label = if (light) Color(0xFF8A6A4A) else Color(0xFFF1DDBA)
+                        val hideDest = animating && animTo != null && r == animTo!!.first && c == animTo!!.second
                         Box(Modifier.weight(1f).fillMaxHeight()) {
-                            if (piece != null) {
+                            if (piece != null && !hideDest) {
                                 Image(
                                     painter = painterResource(PieceImages.res(piece)),
                                     contentDescription = null,
@@ -165,14 +197,40 @@ fun ChessBoardView(
             }
         }
 
-        // ---- arrows
+        // sliding piece overlay
+        if (animating && animPiece != null && animFrom != null && animTo != null) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val cell = maxWidth / 8
+                val density = LocalDensity.current
+                val fromCol = if (flipped) 7 - animFrom!!.second else animFrom!!.second
+                val fromRow = if (flipped) 7 - animFrom!!.first else animFrom!!.first
+                val toCol = if (flipped) 7 - animTo!!.second else animTo!!.second
+                val toRow = if (flipped) 7 - animTo!!.first else animTo!!.first
+                val t = progress.value
+                val x = cell * (fromCol + (toCol - fromCol) * t)
+                val y = cell * (fromRow + (toRow - fromRow) * t)
+                Image(
+                    painter = painterResource(PieceImages.res(animPiece!!)),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                with(density) { x.toPx() }.roundToInt(),
+                                with(density) { y.toPx() }.roundToInt()
+                            )
+                        }
+                        .size(cell)
+                        .padding(1.dp)
+                )
+            }
+        }
+
         if (arrows.isNotEmpty()) {
             Canvas(Modifier.fillMaxSize()) {
                 for (a in arrows) drawBoardArrow(a, flipped)
             }
         }
 
-        // ---- move-classification glyph on destination square
         if (glyphSq != null && !glyph.isNullOrBlank()) {
             val gColor = glyphColor ?: when (glyph) {
                 "!!" -> Color(0xFF1DB954)
@@ -188,26 +246,17 @@ fun ChessBoardView(
                 val cell = maxWidth / 8
                 Box(
                     modifier = Modifier
-                        .offset(
-                            x = cell * col + cell * 0.55f,
-                            y = cell * row + cell * 0.02f
-                        )
+                        .offset(x = cell * col + cell * 0.55f, y = cell * row + cell * 0.02f)
                         .size(cell * 0.42f)
                         .clip(CircleShape)
                         .background(gColor),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = glyph.take(2),
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black
-                    )
+                    Text(glyph.take(2), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
                 }
             }
         }
 
-        // ---- branch "what-if" veil
         if (branchTint) {
             Box(Modifier.fillMaxSize().background(Color(0x55E8F4FF)))
         }
@@ -218,19 +267,14 @@ fun ChessBoardView(
 
 private fun DrawScope.drawBoardArrow(a: BoardArrow, flipped: Boolean) {
     val s = size.width / 8f
-    fun center(sq: Sq) = Offset(
-        ((if (flipped) 7 - sq.second else sq.second) + 0.5f) * s,
-        ((if (flipped) 7 - sq.first else sq.first) + 0.5f) * s
-    )
-    val p0 = center(a.from)
-    val p1 = center(a.to)
-    val pts: List<Offset> = if (a.knight) {
-        val dr = a.to.first - a.from.first
-        val corner = if (abs(dr) == 2) center(a.to.first to a.from.second) else center(a.from.first to a.to.second)
-        listOf(p0, corner, p1)
-    } else listOf(p0, p1)
-
+    fun center(r: Int, c: Int): Offset {
+        val dc = if (flipped) 7 - c else c
+        val dr = if (flipped) 7 - r else r
+        return Offset((dc + 0.5f) * s, (dr + 0.5f) * s)
+    }
     val color = Color(a.argb)
+    val pts = listOf(center(a.from.first, a.from.second), center(a.to.first, a.to.second))
+    if (pts.size < 2) return
     val prev = pts[pts.size - 2]
     val tip = pts.last()
     var dx = tip.x - prev.x
@@ -242,7 +286,6 @@ private fun DrawScope.drawBoardArrow(a: BoardArrow, flipped: Boolean) {
     val headHalf = s * 0.20f
     val base = Offset(tip.x - dx * headLen, tip.y - dy * headLen)
     val width = s * 0.15f
-
     for (i in 0 until pts.size - 1) {
         val from = pts[i]
         val to = if (i == pts.size - 2) Offset(base.x + dx * headLen * 0.2f, base.y + dy * headLen * 0.2f) else pts[i + 1]
