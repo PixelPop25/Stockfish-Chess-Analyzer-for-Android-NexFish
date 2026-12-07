@@ -14,6 +14,8 @@ No paid APIs. No cloud accounts required for core features. APK stays small.
 ## Features
 
 - Hybrid engine manager (Online-first + optional local UCI)
+- Top-four engine suggestions and a default 10+0 time control
+- Pause/resume, new-game controls, and a live move-history strip
 - PGN paste → sanitization → analysis with evaluation bar + move classification
 - Adaptive engine sparring (Elo-limited)
 - Multi-profile local storage (Room)

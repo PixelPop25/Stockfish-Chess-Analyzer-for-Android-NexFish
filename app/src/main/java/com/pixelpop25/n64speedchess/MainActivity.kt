@@ -102,7 +102,6 @@ fun NexusApp(
         onDispose {
             playSession.close()
             academySession.close()
-            puzzlesSession.close()
             gamesSession.close()
         }
     }
@@ -246,6 +245,39 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
                         is ReviewState.Done -> {
                             Spacer(Modifier.height(10.dp))
                             AccuracyPanel(result = r.result, focus = PieceColor.WHITE, youColor = session.humanColor)
+                            val focusColor = session.humanColor.takeIf { session.vsEngine }
+                            val majorErrors = r.result.moves
+                                .filter {
+                                    (focusColor == null || it.color == focusColor) &&
+                                        it.classification in setOf(
+                                            MoveClassification.BLUNDER,
+                                            MoveClassification.MISTAKE,
+                                            MoveClassification.INACCURACY
+                                        )
+                                }
+                                .sortedByDescending { it.winPercentLoss }
+                                .take(3)
+                            Spacer(Modifier.height(10.dp))
+                            Text("COACH FOCUS", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            if (majorErrors.isEmpty()) {
+                                Text("No major mistakes to review this game.", color = colors.textSecondary, fontSize = 12.sp)
+                            } else {
+                                majorErrors.forEach { move ->
+                                    val side = if (move.color == PieceColor.WHITE) "White" else "Black"
+                                    Text(
+                                        "${move.moveNumber}. $side ${move.san}: ${move.classification.label} " +
+                                            "(-${"%.1f".format(move.winPercentLoss)}% win chance)",
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Text(
+                                    "Replay these positions and compare checks, captures, and threats before choosing a move.",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
                         }
                         is ReviewState.Running -> Text("Reviewing… ${r.done}/${r.total}", color = colors.textSecondary, fontSize = 12.sp)
                         is ReviewState.Failed -> Text(r.message, color = colors.danger, fontSize = 12.sp)
@@ -334,7 +366,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
             lastTo = session.lastTo,
             premove = null, // premoves disabled
             arrows = session.previewArrows,
-            interactive = matchState != MatchState.SETUP && !session.previewing,
+            interactive = matchState != MatchState.SETUP && !session.previewing && !session.paused,
             onTap = { r, c -> session.onSquareTap(r, c) },
             modifier = Modifier.fillMaxWidth(),
             branchTint = session.branchMode,
@@ -391,6 +423,27 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         }
         Text(session.statusLine(), color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
 
+        val moveSans = session.controller.moveHistorySan
+        if (moveSans.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                moveSans.forEachIndexed { index, san ->
+                    val number = if (index % 2 == 0) "${index / 2 + 1}." else ""
+                    Text(
+                        "$number$san",
+                        color = if (index == moveSans.lastIndex) colors.accent else colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (index == moveSans.lastIndex) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
 
         // 5-button control bar
@@ -423,7 +476,17 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
                 onClick = { session.changeVsEngine(!session.vsEngine) },
                 label = { Text(if (session.vsEngine) "vs Engine" else "Free play", fontSize = 12.sp) }
             )
+            FilterChip(
+                selected = false,
+                onClick = { session.newGameSameSettings() },
+                label = { Text("New game", fontSize = 12.sp) }
+            )
             if (matchState == MatchState.RUNNING) {
+                FilterChip(
+                    selected = session.paused,
+                    onClick = { session.togglePause() },
+                    label = { Text(if (session.paused) "Resume" else "Pause", fontSize = 12.sp) }
+                )
                 FilterChip(selected = false, onClick = { session.resign() }, label = { Text("Resign", fontSize = 12.sp) })
             }
         }
@@ -1030,12 +1093,40 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
                     )
                 }
             }
+            if (session.importedSans.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    session.importedSans.forEachIndexed { index, san ->
+                        val ply = index + 1
+                        val moveNumber = if (index % 2 == 0) "${index / 2 + 1}." else ""
+                        Text(
+                            "$moveNumber$san",
+                            color = if (session.reviewPly == ply) colors.accent else colors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (session.reviewPly == ply) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (session.reviewPly == ply) colors.accent.copy(alpha = 0.12f) else colors.card)
+                                .clickable {
+                                    session.stopReviewAutoplay()
+                                    session.reviewGoTo(ply)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
             // Top engine suggestions for the current review position
             val sug = session.suggestions()
             if (sug.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text("ENGINE TOP MOVES", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                sug.take(5).forEach { s ->
+                sug.take(4).forEach { s ->
                     Text(
                         "${s.english}  ·  ${s.score}",
                         color = colors.textPrimary,

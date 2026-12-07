@@ -24,13 +24,22 @@ fun main() = runBlocking {
     waitUntil(8000) { engine.status.value.offlineReady }
     val s = GameSession(this, engine, Feedback(ctx))
     expect("starts in SETUP", s.matchState == MatchState.SETUP)
+    expect("default time control is 10+0", s.timeControl == TimeControl.CLASSICAL_10)
     s.onSquareTap(sq("e2").first, sq("e2").second)
     expect("taps ignored before start", s.selected == null)
     s.engineElo = 1800
     s.colorChoice = ColorChoice.WHITE
     s.startMatch()
     expect("match running, human white", s.matchState == MatchState.RUNNING && s.humanColor == PieceColor.WHITE && !s.flipped)
-    expect("clocks set", s.whiteMs == 180_000L)
+    expect("clocks set", s.whiteMs == 600_000L)
+    s.togglePause()
+    val pausedClock = s.whiteMs
+    delay(250)
+    s.onSquareTap(sq("e2").first, sq("e2").second)
+    expect("pause freezes clock and board", s.paused && s.whiteMs == pausedClock && s.selected == null)
+    s.togglePause()
+    delay(250)
+    expect("clock resumes after pause", s.whiteMs < pausedClock)
 
     // human plays e4 via taps
     s.onSquareTap(sq("e2").first, sq("e2").second)
@@ -51,11 +60,11 @@ fun main() = runBlocking {
     println("   history: ${s.controller.moveHistorySan}")
     expect("engine replied and premove executed", ok && s.controller.moveHistoryUci[2] == "g1f3" && s.premove == null)
     // eval validity: right after a move there is no eval for the new position until analysis returns
-    waitUntil(8000) { s.evalForCurrent() != null || s.controller.activeColor != PieceColor.WHITE }
+    waitUntil(8000) { s.evalForCurrent()?.lines?.isNotEmpty() == true }
     val sg = s.suggestions()
     println("   suggestions: ${sg.map { it.english }}")
     expect("all suggestions legal now", sg.all { s.controller.isLegalUci(it.uci) })
-    expect("clock ticking", s.whiteMs < 180_000L + 2000 && s.blackMs < 182_000L)
+    expect("suggestions are capped at four", sg.size <= 4)
 
     // resign -> game end + review
     s.resign()

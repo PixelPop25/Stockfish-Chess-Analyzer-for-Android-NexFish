@@ -28,6 +28,7 @@ enum class TimeControl(val label: String, val baseSec: Int, val incrementSec: In
     BLITZ_3_2("3+2", 180, 2),
     BLITZ_5_0("5+0", 300, 0),
     RAPID_10_5("10+5", 600, 5),
+    CLASSICAL_10("10+0", 600, 0),
     CLASSICAL_30("30+0", 1800, 0)
 }
 
@@ -75,13 +76,14 @@ class GameSession(
 
     // ---- match / settings
     var vsEngine by mutableStateOf(true); private set
+    var paused by mutableStateOf(false); private set
     var matchState by mutableStateOf(MatchState.SETUP); private set
     var colorChoice by mutableStateOf(ColorChoice.WHITE)
     var humanColor by mutableStateOf(PieceColor.WHITE); private set
     var engineElo by mutableIntStateOf(3200)
     /** When set, the engine side plays in this legend's style. */
     var opponentBot by mutableStateOf<com.pixelpop25.n64speedchess.chess.LegendBot?>(null)
-    var timeControl by mutableStateOf(TimeControl.BLITZ_3_2)
+    var timeControl by mutableStateOf(TimeControl.CLASSICAL_10)
     var whiteMs by mutableLongStateOf(0L); private set
     var blackMs by mutableLongStateOf(0L); private set
     var thinking by mutableStateOf(false); private set
@@ -170,6 +172,7 @@ class GameSession(
         val over = controller.isGameOver
         return when {
             previewing -> previewCaption
+            paused -> "Paused"
             thinking -> "Engine is thinking…"
             premove != null -> "Premove set — tap the board to cancel"
             branchMode -> "Branch mode — explore side lines"
@@ -193,7 +196,7 @@ class GameSession(
             val english = MoveLanguage.describe(controller, l.uci) ?: continue
             val pvText = MoveLanguage.numberedLine(controller, l.pv, 6)
             out.add(Suggestion(l.uci, english, com.pixelpop25.n64speedchess.engine.EvalText.score(l.scoreCp, l.mateIn), pvText))
-            if (out.size >= 7) break
+            if (out.size >= 4) break
         }
         return out
     }
@@ -201,6 +204,7 @@ class GameSession(
     // ------------------------------------------------------------------ tapping the board
 
     fun onSquareTap(r: Int, c: Int) {
+        if (paused) return
         if (pendingPromotion != null) { pendingPromotion = null; bump(); return }
         if (previewing) { stopPreview(); return }
         if (premove != null) { // any tap cancels a queued premove
@@ -215,7 +219,10 @@ class GameSession(
         // In a real match, ignore taps while the engine is thinking.
         // Branch mode is free exploration: both colours may be moved.
         val racing = matchState == MatchState.RUNNING && !branchMode && controller.activeColor != humanColor
-        if (racing) return
+        if (racing) {
+            handlePremoveTap(r, c)
+            return
+        }
 
         val sel = selected
         if (sel != null && (r to c) in targets) {
@@ -413,7 +420,7 @@ class GameSession(
     // ------------------------------------------------------------------ engine
 
     private fun maybeEngineMove() {
-        if (matchState != MatchState.RUNNING || branchMode || previewing) return
+        if (matchState != MatchState.RUNNING || branchMode || previewing || paused) return
         if (controller.isGameOver || controller.activeColor == humanColor) return
         if (engineJob?.isActive == true) return
         analysisJob?.cancel()
@@ -426,7 +433,7 @@ class GameSession(
                 val bot = opponentBot
                 val mv = if (bot != null) {
                     // Strong multi-PV analysis, then style-pick like the legend
-                    val e = engine.analyze(snapshot, depth = 16, multiPv = 5)
+                    val e = engine.analyze(snapshot, depth = 16, multiPv = 4)
                     val lines = e.lines.map { it.uci to it.scoreCp }
                     com.pixelpop25.n64speedchess.chess.LegendStylePicker.pickUci(
                         bot, lines, snapshot.activeColor, snapshot.moveHistoryUci.size, snapshot.toFen()
@@ -465,7 +472,7 @@ class GameSession(
 
     /** Free play: let the engine choose a move for the side to move. */
     fun engineMoveNow() {
-        if (matchState == MatchState.RUNNING || matchState == MatchState.SETUP || controller.isGameOver || previewing) return
+        if (matchState == MatchState.RUNNING || matchState == MatchState.SETUP || controller.isGameOver || previewing || paused) return
         if (engineJob?.isActive == true) return
         // Instant path: if we already have a max-strength analysis for THIS position, play its best move
         val ready = evalForCurrent()?.bestMove?.takeIf { it.isNotBlank() && controller.isLegalUci(it) }
@@ -516,7 +523,7 @@ class GameSession(
     }
 
     fun playSuggestion(s: Suggestion) {
-        if (previewing || controller.isGameOver) return
+        if (previewing || paused || controller.isGameOver) return
         if (matchState == MatchState.RUNNING && controller.activeColor != humanColor && !branchMode) return
         if (matchState == MatchState.SETUP || matchState == MatchState.OVER) return
         val m = controller.findLegalMove(s.uci) ?: return // stale or illegal: ignore
@@ -535,17 +542,19 @@ class GameSession(
         val key = currentKey()
         analysisJob = scope.launch {
             try {
-                var e = engine.analyze(snap, depth = 10, multiPv = 5)
-                // Online APIs often return a single line — fill multipv from the built-in engine so the UI shows 5–7 ideas
-                if (e.lines.size < 3 && snap.variant.standardRules) {
-                    val local = engine.analyze(snap, depth = 8, multiPv = 5, allowOnline = false)
+                val cached = engine.peek(snap, depth = 1, multiPv = 1)
+                if (cached != null && currentKey() == key) {
+                    liveEval = cached.copy(fromCache = true)
+                }
+                var e = engine.analyze(snap, depth = 10, multiPv = 4)
+                // Online APIs may return fewer lines than requested; fill up to four locally.
+                if (e.lines.size < 4 && snap.variant.standardRules) {
+                    val local = engine.analyze(snap, depth = 8, multiPv = 4, allowOnline = false)
                     if (local.lines.size > e.lines.size) {
-                        e = e.copy(
-                            lines = (listOfNotNull(e.lines.firstOrNull()) + local.lines)
+                        val lines = (listOfNotNull(e.lines.firstOrNull()) + local.lines)
                                 .distinctBy { it.uci.take(4) }
-                                .take(7),
-                            multiPv = 7
-                        )
+                                .take(4)
+                        e = e.copy(lines = lines, multiPv = lines.size.coerceAtLeast(1))
                     }
                 }
                 if (currentKey() == key) liveEval = e
@@ -613,6 +622,7 @@ class GameSession(
 
     fun newGame(variant: GameVariant) {
         cancelAll()
+        paused = false
         if (teachingMode) exitTeaching()
         controller.resetBoard(variant)
         resetBoardState()
@@ -650,6 +660,23 @@ class GameSession(
         val winner = engineColor
         finish(GameEnd("You resigned", "${if (winner == PieceColor.WHITE) "White" else "Black"} wins", winner))
     }
+
+    fun togglePause() {
+        if (matchState != MatchState.RUNNING) return
+        paused = !paused
+        if (paused) {
+            engineJob?.cancel()
+            analysisJob?.cancel()
+            thinking = false
+        } else {
+            lastTickNs = System.nanoTime()
+            if (controller.activeColor != humanColor && !branchMode) maybeEngineMove()
+            else requestAnalysis()
+        }
+        bump()
+    }
+
+    fun newGameSameSettings() = newGame(controller.variant)
 
     private fun resetBoardState() {
         selected = null; targets = emptyList()
@@ -838,7 +865,7 @@ class GameSession(
         val now = System.nanoTime()
         val dt = (now - lastTickNs) / 1_000_000
         lastTickNs = now
-        if (matchState != MatchState.RUNNING || branchMode || controller.isGameOver || gameEnd != null) return
+        if (matchState != MatchState.RUNNING || branchMode || paused || controller.isGameOver || gameEnd != null) return
         if (controller.activeColor == PieceColor.WHITE) {
             whiteMs = (whiteMs - dt).coerceAtLeast(0)
             if (whiteMs == 0L) flag(PieceColor.WHITE)
