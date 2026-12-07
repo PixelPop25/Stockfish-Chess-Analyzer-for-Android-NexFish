@@ -1,4 +1,4 @@
-# N64 Speedchess — Runs Stockfish Chess Engine on Your Phone
+# N64 Speedchess — Stockfish Chess Engine app for Your Phone
 
 Lightweight Android chess app focused on analysis, sparring, puzzles, and training.
 
