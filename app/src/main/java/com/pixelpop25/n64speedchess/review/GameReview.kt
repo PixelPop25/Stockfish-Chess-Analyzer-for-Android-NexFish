@@ -155,27 +155,17 @@ object GameReviewer {
             }
             val cpl = if (isBest) 0 else (moverCp(before) - moverCp(after)).coerceAtLeast(0)
 
-            // ----- classification
-            var cls = when {
-                isBest -> MoveClassification.BEST
-                loss < 2.0 -> MoveClassification.EXCELLENT
-                loss < 6.0 -> MoveClassification.GOOD
-                loss < 12.0 -> MoveClassification.INACCURACY
-                loss < 22.0 -> MoveClassification.MISTAKE
-                else -> MoveClassification.BLUNDER
-            }
-
-            // Great: the only good move (the runner-up is far worse)
-            if ((isBest || loss < 1.0) && before.lines.size >= 2 && winBefore > 20.0) {
-                val second = before.lines[1]
-                val winSecond = lineWin(second.scoreCp, second.mateIn, moverWhite)
-                if (winBefore - winSecond >= 15.0 && winAfter > 35.0) cls = MoveClassification.GREAT
-            }
-
-            // Brilliant: a good move that gives up material that is not won back
-            if (loss <= 2.0 && winAfter >= 45.0 && winBefore <= 88.0 && variant.standardRules) {
-                if (isRealSacrifice(probe, fens[i], played, after, color)) cls = MoveClassification.BRILLIANT
-            }
+            // ----- classification (single shared classifier)
+            val sacrifice = variant.standardRules && isRealSacrifice(probe, fens[i], played, after, color)
+            val (cls, _) = MoveClassifier.classify(
+                playedUci = played,
+                bestUciBefore = best,
+                evalCpBefore = before.scoreCp.coerceIn(-CLAMP, CLAMP),
+                evalCpAfter = after.scoreCp.coerceIn(-CLAMP, CLAMP),
+                mover = color,
+                secondBestCpBefore = before.lines.getOrNull(1)?.scoreCp,
+                isSacrifice = sacrifice
+            )
 
             val ply = i + 1
             val fullMove = if (startWhite) i / 2 + 1 else (i + 1) / 2 + 1

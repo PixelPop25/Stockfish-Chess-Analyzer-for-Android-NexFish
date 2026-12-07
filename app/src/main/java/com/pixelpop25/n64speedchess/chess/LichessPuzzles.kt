@@ -27,18 +27,27 @@ object LichessPuzzles {
 
     suspend fun ensureCache(context: Context, targetSize: Int = 40): Int = withContext(Dispatchers.IO) {
         val dao = AppDatabase.getDatabase(context).puzzleDao()
+
+        // Always seed the offline bank first so the tab is never empty
+        for (p in PuzzleBank.puzzles) {
+            dao.upsert(p.toEntity().copy(source = "local"))
+        }
+
         var count = dao.count()
         if (count >= targetSize) return@withContext count
 
-        // Daily
+        // Daily from Lichess (public, no auth)
         fetchDaily()?.let { dao.upsert(it.toEntity()) }
 
-        // Theme-rotated next puzzles
+        // Theme-rotated next puzzles (works when reachable; silently skipped offline)
         var attempts = 0
         while (dao.count() < targetSize && attempts < targetSize * 2) {
             attempts++
             val angle = themes[attempts % themes.size]
             fetchNext(angle)?.let { dao.upsert(it.toEntity()) }
+                ?: break // network dead — stop trying
+            // be polite to the free API
+            try { Thread.sleep(200) } catch (_: InterruptedException) {}
         }
         dao.count()
     }

@@ -1,27 +1,26 @@
 package com.pixelpop25.n64speedchess.chess
 
+import kotlin.math.abs
+
 /**
- * Classify a played move using engine eval before/after (White-centric cp)
- * and whether it matched the engine's previous best move.
+ * Single source of truth for move quality labels (Chess.com / Lichess style).
  *
- * Thresholds (approximate Chess.com-style):
- *  - Best / Book: matched best or CPL ≤ 15
- *  - Great: CPL ≤ 30
- *  - Inaccuracy: CPL ≤ 60
- *  - Mistake: CPL ≤ 120
- *  - Blunder: CPL > 120
- *  - Brilliant: matched best AND improved eval by ≥ 80cp (swing)
+ * Uses mover-POV centipawn loss plus "was it the engine's best move?".
+ * Brilliant is rare: best move + genuine sacrifice / big swing, not eval noise.
  */
 object MoveClassifier {
 
     fun classify(
         playedUci: String,
         bestUciBefore: String?,
-        evalCpBefore: Int,   // White-centric, position before the move
-        evalCpAfter: Int,    // White-centric, position after the move
-        mover: PieceColor
+        evalCpBefore: Int,   // White-centric
+        evalCpAfter: Int,    // White-centric
+        mover: PieceColor,
+        /** Optional: second-best score before the move (White-POV). Used for GREAT. */
+        secondBestCpBefore: Int? = null,
+        /** True if the move gave up material that is not trivially regained. */
+        isSacrifice: Boolean = false
     ): Pair<MoveClassification, Int> {
-        // Centipawn loss from the mover's perspective
         val cpl = when (mover) {
             PieceColor.WHITE -> (evalCpBefore - evalCpAfter).coerceAtLeast(0)
             PieceColor.BLACK -> (evalCpAfter - evalCpBefore).coerceAtLeast(0)
@@ -30,21 +29,58 @@ object MoveClassifier {
             PieceColor.WHITE -> evalCpAfter - evalCpBefore
             PieceColor.BLACK -> evalCpBefore - evalCpAfter
         }
-
         val matchedBest = !bestUciBefore.isNullOrBlank() &&
-            normalizeUci(playedUci) == normalizeUci(bestUciBefore)
+            normalizeUci(playedUci) == normalizeUci(bestUciBefore!!)
+
+        // Only-move margin: best was clearly better than second best
+        val onlyMove = secondBestCpBefore != null && matchedBest && run {
+            val bestMover = if (mover == PieceColor.WHITE) evalCpBefore else -evalCpBefore
+            val secondMover = if (mover == PieceColor.WHITE) secondBestCpBefore else -secondBestCpBefore
+            bestMover - secondMover >= 150 // ≥1.5 pawns better than runner-up
+        }
 
         val classification = when {
-            matchedBest && gain >= 80 -> MoveClassification.BRILLIANT
-            matchedBest || cpl <= 15 -> MoveClassification.BEST
-            cpl <= 30 -> MoveClassification.GREAT
-            cpl <= 60 -> MoveClassification.INACCURACY
-            cpl <= 120 -> MoveClassification.MISTAKE
-            else -> MoveClassification.BLUNDER
+            // Brilliant: rare. Best (or only) move that is a real sacrifice or huge forced swing.
+            matchedBest && isSacrifice && cpl <= 30 && gain >= 0 ->
+                MoveClassification.BRILLIANT
+            matchedBest && isSacrifice && gain >= 50 ->
+                MoveClassification.BRILLIANT
+            matchedBest && onlyMove && gain >= 40 ->
+                MoveClassification.BRILLIANT
+
+            // Great: best move and clearly the only good one
+            matchedBest && onlyMove ->
+                MoveClassification.GREAT
+            matchedBest && cpl == 0 && gain >= 30 ->
+                MoveClassification.GREAT
+
+            // Best / Excellent / Good by CPL
+            matchedBest || cpl <= 10 ->
+                MoveClassification.BEST
+            cpl <= 25 ->
+                MoveClassification.EXCELLENT
+            cpl <= 50 ->
+                MoveClassification.GOOD
+            cpl <= 90 ->
+                MoveClassification.INACCURACY
+            cpl <= 180 ->
+                MoveClassification.MISTAKE
+            else ->
+                MoveClassification.BLUNDER
         }
         return classification to cpl
     }
 
+    /** Badge-worthy only — ordinary BEST/EXCELLENT/GOOD stay quiet on the board. */
+    fun badgeOrNull(c: MoveClassification): MoveClassification? = when (c) {
+        MoveClassification.BRILLIANT,
+        MoveClassification.GREAT,
+        MoveClassification.INACCURACY,
+        MoveClassification.MISTAKE,
+        MoveClassification.BLUNDER -> c
+        else -> null
+    }
+
     private fun normalizeUci(uci: String): String =
-        uci.trim().lowercase().take(5) // include promo char if present
+        uci.trim().lowercase().let { if (it.length >= 5) it.take(5) else it.take(4) }
 }

@@ -2,17 +2,22 @@ package com.pixelpop25.n64speedchess.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,9 +52,8 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * The chessboard. Layers, bottom to top: squares + highlights, piece bitmaps, arrows, touch, overlay.
- * The board always keeps a 1:1 aspect ratio and never reserves space for banners, so nothing that
- * happens in the game (check, thinking, game over) can move it.
+ * The chessboard. Layers, bottom to top: squares + highlights, piece bitmaps, arrows,
+ * classification glyph, branch tint, touch, overlay.
  */
 @Composable
 fun ChessBoardView(
@@ -65,6 +69,12 @@ fun ChessBoardView(
     interactive: Boolean,
     onTap: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** Soft veil when exploring a what-if branch. */
+    branchTint: Boolean = false,
+    /** Classification glyph (e.g. !! ??) drawn on [glyphSq]. */
+    glyphSq: Sq? = null,
+    glyph: String? = null,
+    glyphColor: Color? = null,
     overlay: @Composable BoxScope.() -> Unit = {}
 ) {
     val colors = LocalNexusColors.current
@@ -96,7 +106,7 @@ fun ChessBoardView(
             fun fill(sq: Sq, color: Color) = drawRect(color, topLeft(sq.first, sq.second), Size(s, s))
 
             for (r in 0..7) for (c in 0..7) {
-                fill(r to c, if ((r + c) % 2 == 0) BoardLightSquare else BoardDarkSquare)
+                fill(r to c, if ((r + c) % 2 == 0) colors.boardLight else colors.boardDark)
             }
             if (lastFrom != null) fill(lastFrom, BoardLastMove)
             if (lastTo != null) fill(lastTo, BoardLastMove)
@@ -155,11 +165,51 @@ fun ChessBoardView(
             }
         }
 
-        // ---- arrows (every piece type; knights get an L-shaped arrow)
+        // ---- arrows
         if (arrows.isNotEmpty()) {
             Canvas(Modifier.fillMaxSize()) {
                 for (a in arrows) drawBoardArrow(a, flipped)
             }
+        }
+
+        // ---- move-classification glyph on destination square
+        if (glyphSq != null && !glyph.isNullOrBlank()) {
+            val gColor = glyphColor ?: when (glyph) {
+                "!!" -> Color(0xFF1DB954)
+                "!" -> Color(0xFF4CAF50)
+                "?!" -> Color(0xFFFFC107)
+                "?" -> Color(0xFFFF9800)
+                "??" -> Color(0xFFE53935)
+                else -> Color(0xFF1BADA6)
+            }
+            val col = if (flipped) 7 - glyphSq.second else glyphSq.second
+            val row = if (flipped) 7 - glyphSq.first else glyphSq.first
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val cell = maxWidth / 8
+                Box(
+                    modifier = Modifier
+                        .offset(
+                            x = cell * col + cell * 0.55f,
+                            y = cell * row + cell * 0.02f
+                        )
+                        .size(cell * 0.42f)
+                        .clip(CircleShape)
+                        .background(gColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = glyph.take(2),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+        }
+
+        // ---- branch "what-if" veil
+        if (branchTint) {
+            Box(Modifier.fillMaxSize().background(Color(0x55E8F4FF)))
         }
 
         overlay()
@@ -193,13 +243,11 @@ private fun DrawScope.drawBoardArrow(a: BoardArrow, flipped: Boolean) {
     val base = Offset(tip.x - dx * headLen, tip.y - dy * headLen)
     val width = s * 0.15f
 
-    // shaft
     for (i in 0 until pts.size - 1) {
         val from = pts[i]
         val to = if (i == pts.size - 2) Offset(base.x + dx * headLen * 0.2f, base.y + dy * headLen * 0.2f) else pts[i + 1]
         drawLine(color, from, to, strokeWidth = width, cap = StrokeCap.Round)
     }
-    // head
     val nx = -dy
     val ny = dx
     val head = Path().apply {

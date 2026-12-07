@@ -79,6 +79,8 @@ class GameSession(
     var colorChoice by mutableStateOf(ColorChoice.WHITE)
     var humanColor by mutableStateOf(PieceColor.WHITE); private set
     var engineElo by mutableIntStateOf(1500)
+    /** When set, the engine side plays in this legend's style. */
+    var opponentBot by mutableStateOf<com.pixelpop25.n64speedchess.chess.LegendBot?>(null)
     var timeControl by mutableStateOf(TimeControl.BLITZ_3_2)
     var whiteMs by mutableLongStateOf(0L); private set
     var blackMs by mutableLongStateOf(0L); private set
@@ -86,6 +88,10 @@ class GameSession(
 
     // ---- evaluation
     var liveEval by mutableStateOf<EngineEval?>(null); private set
+    /** Eval of the position *before* the last move (for live classification glyphs). */
+    private var evalBeforeLastMove: EngineEval? = null
+    private var bestUciBeforeLastMove: String? = null
+    private var moverOfLastMove: PieceColor? = null
 
     // ---- preview / branch
     var previewing by mutableStateOf(false); private set
@@ -102,11 +108,34 @@ class GameSession(
     var gameEndHidden by mutableStateOf(false); private set
     var reviewState by mutableStateOf<ReviewState>(ReviewState.Idle); private set
 
+    // ---- imported-game teaching review (Games tab)
+    /** Full list of SANs from a pasted game (before analysis finishes). */
+    var importedSans by mutableStateOf<List<String>>(emptyList()); private set
+    /** Opening name detected from the first plies, or empty. */
+    var importedOpening by mutableStateOf(""); private set
+    /** Current ply index while stepping through an imported game (0 = start position). */
+    var reviewPly by mutableIntStateOf(0); private set
+    /** Classification badge for the move that led to the current ply (null at ply 0). */
+    var currentMoveClass by mutableStateOf<com.pixelpop25.n64speedchess.chess.MoveClassification?>(null); private set
+    /** Human-readable explanation for the current move. */
+    var currentMoveNote by mutableStateOf(""); private set
+    /** True while an imported game is being analysed / stepped through. */
+    var teachingMode by mutableStateOf(false); private set
+    var reviewAutoplaying by mutableStateOf(false); private set
+    /** Square of the piece that just moved (for glyph overlay). */
+    var classGlyphSq by mutableStateOf<Sq?>(null); private set
+
     private var analysisJob: Job? = null
+    private var classifyJob: Job? = null
     private var engineJob: Job? = null
     private var previewJob: Job? = null
     private var reviewJob: Job? = null
+    private var reviewAutoJob: Job? = null
     private var lastTickNs = System.nanoTime()
+    private var importedUcis: List<String> = emptyList()
+    private var importedStartFen: String = com.pixelpop25.n64speedchess.chess.STANDARD_FEN
+    private var importedVariant: GameVariant = GameVariant.STANDARD
+    private var reviewedMoves: List<com.pixelpop25.n64speedchess.chess.MoveRecord> = emptyList()
 
     init {
         scope.launch {
@@ -143,6 +172,7 @@ class GameSession(
             premove != null -> "Premove set — tap the board to cancel"
             branchMode -> "Branch mode — explore side lines"
             matchState == MatchState.SETUP -> "Choose your colour, then start the match"
+            !teachingMode && currentMoveNote.isNotBlank() -> currentMoveNote
             controller.isInCheck && !over -> "Check!"
             matchState == MatchState.RUNNING && isHumanTurn() && !over -> "Your move"
             else -> ""
@@ -176,8 +206,9 @@ class GameSession(
         if (matchState == MatchState.SETUP || matchState == MatchState.OVER) return
         if (controller.isGameOver) return
 
-        // Premoves disabled — ignore taps while the engine is thinking
-        val racing = matchState == MatchState.RUNNING && controller.activeColor != humanColor
+        // In a real match, ignore taps while the engine is thinking.
+        // Branch mode is free exploration: both colours may be moved.
+        val racing = matchState == MatchState.RUNNING && !branchMode && controller.activeColor != humanColor
         if (racing) return
 
         val sel = selected
@@ -186,7 +217,9 @@ class GameSession(
             return
         }
         val p = controller.board[r][c]
-        if (p != null && p.color == controller.activeColor && (matchState != MatchState.RUNNING || p.color == humanColor)) {
+        val maySelect = p != null && p.color == controller.activeColor &&
+            (branchMode || matchState != MatchState.RUNNING || p.color == humanColor)
+        if (maySelect) {
             selected = r to c
             targets = controller.getLegalTargets(r, c)
         } else {
@@ -238,34 +271,60 @@ class GameSession(
     }
 
     private fun playCoords(from: Sq, to: Sq, promo: PieceType) {
+        // Capture eval of the position we are leaving so we can classify the move
+        captureEvalBeforeMove()
         val uci = controller.makeMove(from.first, from.second, to.first, to.second, promo)
         if (uci == null) { feedback.onIllegal(); selected = null; targets = emptyList(); bump(); return }
         lastFrom = from; lastTo = to
-        afterMove()
+        afterMove(playedUci = uci)
     }
 
     private fun bump() { version++ }
 
+    private fun captureEvalBeforeMove() {
+        val e = liveEval?.takeIf { it.positionKey == currentKey() }
+        evalBeforeLastMove = e
+        bestUciBeforeLastMove = e?.bestMove
+        moverOfLastMove = controller.activeColor
+    }
+
     // ------------------------------------------------------------------ after every move
 
-    private fun afterMove() {
+    private fun afterMove(playedUci: String? = null) {
         val info = controller.lastMoveInfo
         selected = null; targets = emptyList()
-        if (matchState == MatchState.RUNNING && info != null) addIncrement(info.mover)
+        if (matchState == MatchState.RUNNING && !branchMode && info != null) addIncrement(info.mover)
+        // Live classification glyph on the destination square
+        classGlyphSq = lastTo
+        if (!teachingMode) {
+            currentMoveClass = null // filled async below
+            currentMoveNote = ""
+        }
         bump()
 
         val over = controller.isGameOver
         when {
-            over -> feedback.onGameOver()
+            // Branch mode is exploratory — never end the real game on a branch mate
+            over && !branchMode -> feedback.onGameOver()
+            over && branchMode -> feedback.onCheck() // soft cue only
             info?.givesCheck == true -> feedback.onCheck()
             info?.capture == true -> feedback.onCapture()
             else -> feedback.onMove()
         }
-        if (over) {
+        if (over && !branchMode) {
             val r = controller.result
             finish(GameEnd(titleFor(r?.kind, r?.winner), controller.gameOverReason ?: "", r?.winner))
             return
         }
+        if (over && branchMode) {
+            // Stay in branch; allow undo / exit branch. No match end.
+            requestAnalysis()
+            return
+        }
+
+        // Classify the move that was just played (async), then analyse the new position
+        val uciForClass = playedUci ?: controller.moveHistoryUci.lastOrNull()
+        if (uciForClass != null && !teachingMode) classifyPlayedMove(uciForClass)
 
         // engine to move in a running match: it needs the CPU, so skip live analysis for now
         val engineToMove = matchState == MatchState.RUNNING && controller.activeColor != humanColor && !branchMode
@@ -274,14 +333,66 @@ class GameSession(
         if (premove != null && matchState == MatchState.RUNNING && controller.activeColor == humanColor) {
             val (a, b) = premove!!
             premove = null
+            captureEvalBeforeMove()
             val ok = controller.makeMove(a.first, a.second, b.first, b.second)
             if (ok != null) {
                 lastFrom = a; lastTo = b
-                afterMove()
+                afterMove(playedUci = ok)
                 return
             } else feedback.onIllegal()
         }
         maybeEngineMove()
+    }
+
+    /**
+     * Classify the last move using the eval we held before it and a fresh eval of the position after it.
+     * Updates [currentMoveClass] / [classGlyphSq] for the board glyph.
+     */
+    private fun classifyPlayedMove(playedUci: String) {
+        val before = evalBeforeLastMove
+        val bestBefore = bestUciBeforeLastMove
+        val mover = moverOfLastMove ?: return
+        val dest = lastTo
+        val snap = controller.copyForSearch()
+        val key = currentKey()
+        classifyJob?.cancel()
+        classifyJob = scope.launch {
+            try {
+                val after = engine.analyze(snap, depth = 10, multiPv = 1)
+                if (currentKey() != key) return@launch
+                // Prefer deeper multiPV analysis if it already finished; otherwise use this
+                if (liveEval?.positionKey != key) liveEval = after
+                if (before != null) {
+                    val second = before.lines.getOrNull(1)?.scoreCp
+                    val (cls, _) = com.pixelpop25.n64speedchess.chess.MoveClassifier.classify(
+                        playedUci = playedUci,
+                        bestUciBefore = bestBefore,
+                        evalCpBefore = before.scoreCp,
+                        evalCpAfter = after.scoreCp,
+                        mover = mover,
+                        secondBestCpBefore = second
+                    )
+                    val badge = com.pixelpop25.n64speedchess.chess.MoveClassifier.badgeOrNull(cls)
+                    currentMoveClass = badge
+                    if (badge != null) classGlyphSq = dest
+                    currentMoveNote = when (cls) {
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.BRILLIANT -> "Brilliant!!"
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.GREAT -> "Great move!"
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.BLUNDER -> "Blunder??"
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.MISTAKE -> "Mistake?"
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.INACCURACY -> "Inaccuracy?!"
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.BEST -> "Best move"
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.EXCELLENT -> "Excellent"
+                        com.pixelpop25.n64speedchess.chess.MoveClassification.GOOD -> "Good"
+                    }
+                    bump()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // ignore classification failures
+            }
+        }
     }
 
     private fun titleFor(kind: com.pixelpop25.n64speedchess.chess.GameResult.Kind?, winner: PieceColor?): String = when {
@@ -303,15 +414,28 @@ class GameSession(
         engineJob = scope.launch {
             try {
                 val t0 = System.nanoTime()
-                val mv = engine.chooseMove(snapshot, engineElo, thinkTimeMs())
+                val bot = opponentBot
+                val mv = if (bot != null) {
+                    // Strong multi-PV analysis, then style-pick like the legend
+                    val e = engine.analyze(snapshot, depth = 14, multiPv = 5)
+                    val lines = e.lines.map { it.uci to it.scoreCp }
+                    com.pixelpop25.n64speedchess.chess.LegendStylePicker.pickUci(
+                        bot, lines, snapshot.activeColor, snapshot.moveHistoryUci.size, snapshot.toFen()
+                    ) ?: e.bestMove.ifBlank { null }
+                } else {
+                    engine.chooseMove(snapshot, engineElo, thinkTimeMs())
+                }
                 val spent = (System.nanoTime() - t0) / 1_000_000
                 if (spent < 400) delay(400 - spent)
                 if (mv != null && currentKey() == key && matchState == MatchState.RUNNING && !branchMode) {
                     val m = controller.findLegalMove(mv)
-                    if (m != null && controller.makeMove(m)) {
-                        lastFrom = m.fr to m.fc; lastTo = m.tr to m.tc
-                        thinking = false
-                        afterMove()
+                    if (m != null) {
+                        captureEvalBeforeMove()
+                        if (controller.makeMove(m)) {
+                            lastFrom = m.fr to m.fc; lastTo = m.tr to m.tc
+                            thinking = false
+                            afterMove(playedUci = mv)
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -339,13 +463,17 @@ class GameSession(
         thinking = true
         engineJob = scope.launch {
             try {
-                val mv = engine.chooseMove(snapshot, engineElo, 900)
+                // Full strength for the "Engine Move" button — Elo slider only limits vs-engine matches
+                val mv = engine.chooseMove(snapshot, elo = 2800, timeMs = 2500)
                 if (mv != null && currentKey() == key) {
                     val m = controller.findLegalMove(mv)
-                    if (m != null && controller.makeMove(m)) {
-                        lastFrom = m.fr to m.fc; lastTo = m.tr to m.tc
-                        thinking = false
-                        afterMove()
+                    if (m != null) {
+                        captureEvalBeforeMove()
+                        if (controller.makeMove(m)) {
+                            lastFrom = m.fr to m.fc; lastTo = m.tr to m.tc
+                            thinking = false
+                            afterMove(playedUci = mv)
+                        }
                     }
                 }
             } finally {
@@ -356,12 +484,13 @@ class GameSession(
 
     fun playSuggestion(s: Suggestion) {
         if (previewing || controller.isGameOver) return
-        if (matchState == MatchState.RUNNING && controller.activeColor != humanColor) return
+        if (matchState == MatchState.RUNNING && controller.activeColor != humanColor && !branchMode) return
         if (matchState == MatchState.SETUP || matchState == MatchState.OVER) return
         val m = controller.findLegalMove(s.uci) ?: return // stale or illegal: ignore
+        captureEvalBeforeMove()
         if (controller.makeMove(m)) {
             lastFrom = m.fr to m.fc; lastTo = m.tr to m.tc
-            afterMove()
+            afterMove(playedUci = s.uci)
         }
     }
 
@@ -373,7 +502,7 @@ class GameSession(
         val key = currentKey()
         analysisJob = scope.launch {
             try {
-                val e = engine.analyze(snap, depth = 12, multiPv = 3)
+                val e = engine.analyze(snap, depth = 14, multiPv = 5)
                 if (currentKey() == key) liveEval = e
             } catch (ce: CancellationException) {
                 throw ce
@@ -383,10 +512,63 @@ class GameSession(
         }
     }
 
+    /** Apply a SAN move and force a board recomposition (needed for Academy watch/train). */
+    fun applySanRefresh(san: String): Boolean {
+        val ok = controller.applySanMove(san)
+        if (ok) {
+            val hist = controller.moveHistoryUci
+            if (hist.isNotEmpty()) {
+                // best-effort last-move highlight from UCI
+                val u = hist.last()
+                if (u.length >= 4) {
+                    fun sq(s: String): Sq? {
+                        if (s.length < 2) return null
+                        val c = s[0] - 'a'; val r = 8 - (s[1] - '0')
+                        return if (c in 0..7 && r in 0..7) r to c else null
+                    }
+                    lastFrom = sq(u.substring(0, 2)); lastTo = sq(u.substring(2, 4))
+                }
+            }
+            selected = null; targets = emptyList()
+            bump()
+        }
+        return ok
+    }
+
+    fun applyUciRefresh(uci: String): Boolean {
+        val ok = controller.applyUciMove(uci)
+        if (ok) {
+            if (uci.length >= 4) {
+                fun sq(s: String): Sq? {
+                    if (s.length < 2) return null
+                    val c = s[0] - 'a'; val r = 8 - (s[1] - '0')
+                    return if (c in 0..7 && r in 0..7) r to c else null
+                }
+                lastFrom = sq(uci.substring(0, 2)); lastTo = sq(uci.substring(2, 4))
+            }
+            selected = null; targets = emptyList()
+            bump()
+        }
+        return ok
+    }
+
+    fun undoRefresh(): Boolean {
+        val ok = controller.undoMove()
+        if (ok) {
+            lastFrom = null; lastTo = null
+            selected = null; targets = emptyList()
+            bump()
+        }
+        return ok
+    }
+
+    fun refreshBoard() = bump()
+
     // ------------------------------------------------------------------ new game / match flow
 
     fun newGame(variant: GameVariant) {
         cancelAll()
+        if (teachingMode) exitTeaching()
         controller.resetBoard(variant)
         resetBoardState()
         matchState = if (vsEngine) MatchState.SETUP else MatchState.FREE
@@ -430,6 +612,14 @@ class GameSession(
         premove = null
         pendingPromotion = null
         liveEval = null
+        evalBeforeLastMove = null
+        bestUciBeforeLastMove = null
+        moverOfLastMove = null
+        if (!teachingMode) {
+            currentMoveClass = null
+            currentMoveNote = ""
+            classGlyphSq = null
+        }
         gameEnd = null
         gameEndHidden = false
         reviewState = ReviewState.Idle
@@ -438,7 +628,7 @@ class GameSession(
     }
 
     private fun cancelAll() {
-        analysisJob?.cancel(); engineJob?.cancel(); reviewJob?.cancel()
+        analysisJob?.cancel(); classifyJob?.cancel(); engineJob?.cancel(); reviewJob?.cancel(); reviewAutoJob?.cancel(); reviewAutoplaying = false
         stopPreviewInternal()
     }
 
@@ -475,6 +665,10 @@ class GameSession(
         if (n == 0) return
         lastFrom = null; lastTo = null
         selected = null; targets = emptyList()
+        currentMoveClass = null
+        currentMoveNote = ""
+        classGlyphSq = null
+        classifyJob?.cancel()
         bump()
         requestAnalysis()
     }
@@ -656,6 +850,232 @@ class GameSession(
     fun dismissEnd() {
         gameEndHidden = true
         bump()
+    }
+
+    // ------------------------------------------------------------------ imported game teaching
+
+    /**
+     * Load a list of SAN moves (and optional starting FEN) into teaching mode.
+     * The board starts at ply 0; call [reviewNext] / [reviewPrev] to step.
+     * Analysis runs in the background and fills classifications as it completes.
+     */
+    fun loadImportedGame(
+        sans: List<String>,
+        startFen: String? = null,
+        variant: GameVariant = GameVariant.STANDARD,
+        openingHint: String = ""
+    ) {
+        cancelAll()
+        teachingMode = true
+        branchMode = false
+        vsEngine = false
+        matchState = MatchState.FREE
+        gameEnd = null
+        gameEndHidden = false
+        reviewState = ReviewState.Idle
+        importedSans = sans
+        importedOpening = openingHint
+        importedStartFen = startFen?.takeIf { it.isNotBlank() } ?: com.pixelpop25.n64speedchess.chess.STANDARD_FEN
+        importedVariant = variant
+        reviewedMoves = emptyList()
+        currentMoveClass = null
+        currentMoveNote = if (openingHint.isNotBlank()) "Opening: $openingHint" else "Game loaded — step through moves"
+        classGlyphSq = null
+        reviewPly = 0
+
+        controller.resetBoard(variant)
+        if (startFen != null && startFen.isNotBlank()) controller.loadFen(startFen)
+        // Apply all moves once to capture UCIs, then rewind to start
+        val ucis = ArrayList<String>()
+        for (san in sans) {
+            val before = controller.moveHistoryUci.size
+            if (!controller.applySanMove(san)) break
+            val after = controller.moveHistoryUci
+            if (after.size > before) ucis.add(after.last())
+        }
+        importedUcis = ucis
+        // Rewind to start
+        controller.resetBoard(variant)
+        if (startFen != null && startFen.isNotBlank()) controller.loadFen(startFen)
+        resetBoardState()
+        lastFrom = null; lastTo = null
+        bump()
+        requestAnalysis()
+
+        // Detect opening name if not provided
+        if (openingHint.isBlank() && sans.isNotEmpty()) {
+            val matched = com.pixelpop25.n64speedchess.chess.OpeningBook.openings.firstOrNull { op ->
+                op.san.size <= sans.size && op.san.indices.all { i ->
+                    op.san[i].equals(sans[i], ignoreCase = true) ||
+                        op.san[i].replace("+", "").replace("#", "")
+                            .equals(sans[i].replace("+", "").replace("#", ""), ignoreCase = true)
+                }
+            }
+            if (matched != null) {
+                importedOpening = "${matched.eco} ${matched.name}"
+                currentMoveNote = "Opening: ${matched.eco} ${matched.name}"
+            }
+        }
+
+        // Kick off full review analysis in background
+        if (ucis.size >= 1) {
+            reviewState = ReviewState.Running(0, ucis.size + 1)
+            reviewJob = scope.launch {
+                try {
+                    val result = ReviewRunner.run(
+                        engine, variant, importedStartFen, ucis,
+                        sans.take(ucis.size), depth = 12
+                    ) { d, t -> reviewState = ReviewState.Running(d, t) }
+                    reviewedMoves = result.moves
+                    reviewState = ReviewState.Done(result)
+                    // Refresh note for current ply if we're still on it
+                    applyReviewNoteForPly(reviewPly)
+                    bump()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    reviewState = ReviewState.Failed(e.message ?: "Review failed")
+                }
+            }
+        }
+    }
+
+    fun reviewGoTo(ply: Int) {
+        if (!teachingMode) return
+        val target = ply.coerceIn(0, importedUcis.size)
+        controller.resetBoard(importedVariant)
+        if (importedStartFen.isNotBlank()) controller.loadFen(importedStartFen)
+        var lastF: Sq? = null; var lastT: Sq? = null
+        for (i in 0 until target) {
+            val uci = importedUcis[i]
+            val m = controller.findLegalMove(uci)
+            if (m != null && controller.makeMove(m)) {
+                lastF = m.fr to m.fc; lastT = m.tr to m.tc
+            } else {
+                controller.applyUciMove(uci)
+                // best-effort last squares from UCI
+                if (uci.length >= 4) {
+                    fun sq(s: String): Sq? {
+                        if (s.length < 2) return null
+                        val c = s[0] - 'a'; val r = 8 - (s[1] - '0')
+                        return if (c in 0..7 && r in 0..7) r to c else null
+                    }
+                    lastF = sq(uci.substring(0, 2)); lastT = sq(uci.substring(2, 4))
+                }
+            }
+        }
+        reviewPly = target
+        lastFrom = lastF; lastTo = lastT
+        selected = null; targets = emptyList()
+        classGlyphSq = lastT
+        applyReviewNoteForPly(target)
+        bump()
+        requestAnalysis()
+    }
+
+    fun reviewNext() {
+        if (!teachingMode) return
+        if (reviewPly < importedUcis.size) reviewGoTo(reviewPly + 1)
+    }
+
+    fun reviewPrev() {
+        if (!teachingMode) return
+        if (reviewPly > 0) reviewGoTo(reviewPly - 1)
+    }
+
+    fun reviewFirst() = reviewGoTo(0)
+    fun reviewLast() = reviewGoTo(importedUcis.size)
+
+    private fun applyReviewNoteForPly(ply: Int) {
+        if (ply <= 0) {
+            currentMoveClass = null
+            classGlyphSq = null
+            currentMoveNote = when {
+                importedOpening.isNotBlank() -> "Starting position · $importedOpening"
+                else -> "Starting position — advance to see each move explained"
+            }
+            return
+        }
+        val rec = reviewedMoves.getOrNull(ply - 1)
+        if (rec != null) {
+            currentMoveClass = rec.classification
+            val side = if (rec.color == PieceColor.WHITE) "White" else "Black"
+            val bestHint = if (!rec.bestUci.isNullOrBlank() && rec.bestUci != rec.uci)
+                " Best was ${rec.bestUci}." else ""
+            currentMoveNote = when (rec.classification) {
+                com.pixelpop25.n64speedchess.chess.MoveClassification.BRILLIANT ->
+                    "$side played ${rec.san} — Brilliant!!$bestHint"
+                com.pixelpop25.n64speedchess.chess.MoveClassification.GREAT ->
+                    "$side played ${rec.san} — Great move!$bestHint"
+                com.pixelpop25.n64speedchess.chess.MoveClassification.BEST,
+                com.pixelpop25.n64speedchess.chess.MoveClassification.EXCELLENT ->
+                    "$side played ${rec.san} — ${rec.classification.label}."
+                com.pixelpop25.n64speedchess.chess.MoveClassification.GOOD ->
+                    "$side played ${rec.san} — solid."
+                com.pixelpop25.n64speedchess.chess.MoveClassification.INACCURACY ->
+                    "$side played ${rec.san} — Inaccuracy (?!).$bestHint"
+                com.pixelpop25.n64speedchess.chess.MoveClassification.MISTAKE ->
+                    "$side played ${rec.san} — Mistake (?).$bestHint"
+                com.pixelpop25.n64speedchess.chess.MoveClassification.BLUNDER ->
+                    "$side played ${rec.san} — Blunder (??).$bestHint"
+            }
+            if (ply <= 12 && importedOpening.isNotBlank()) {
+                currentMoveNote = "$currentMoveNote · $importedOpening"
+            }
+        } else {
+            currentMoveClass = null
+            val san = importedSans.getOrNull(ply - 1) ?: "?"
+            val analyzing = reviewState is ReviewState.Running
+            currentMoveNote = if (analyzing) "Move $ply: $san — analysing…"
+            else "Move $ply: $san"
+        }
+    }
+
+
+    fun toggleReviewAutoplay(forward: Boolean = true) {
+        if (!teachingMode) return
+        if (reviewAutoplaying) {
+            stopReviewAutoplay()
+            return
+        }
+        reviewAutoplaying = true
+        reviewAutoJob = scope.launch {
+            try {
+                if (forward) {
+                    while (isActive && reviewPly < importedUcis.size) {
+                        reviewNext()
+                        delay(1400)
+                    }
+                } else {
+                    while (isActive && reviewPly > 0) {
+                        reviewPrev()
+                        delay(1400)
+                    }
+                }
+            } finally {
+                reviewAutoplaying = false
+            }
+        }
+    }
+
+    fun stopReviewAutoplay() {
+        reviewAutoJob?.cancel()
+        reviewAutoJob = null
+        reviewAutoplaying = false
+    }
+
+    fun exitTeaching() {
+        stopReviewAutoplay()
+        teachingMode = false
+        importedSans = emptyList()
+        importedUcis = emptyList()
+        reviewedMoves = emptyList()
+        currentMoveClass = null
+        currentMoveNote = ""
+        classGlyphSq = null
+        importedOpening = ""
+        reviewPly = 0
+        reviewState = ReviewState.Idle
     }
 
     fun close() {
