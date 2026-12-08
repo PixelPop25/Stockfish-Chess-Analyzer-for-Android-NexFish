@@ -130,6 +130,7 @@ fun main() {
     c = ChessBoardController(GameVariant.HORDE)
     expect("horde start legal moves", c.legalMoves().isNotEmpty())
     expect("horde white has no king", c.findKing(PieceColor.WHITE) == null)
+    expect("horde keeps the black king", c.findKing(PieceColor.BLACK) != null)
     expect("horde rank-1 pawn can double step", c.legalMoves().none { it.fr == 7 } ) // blocked by pawns in front at start
     c = ChessBoardController(GameVariant.HORDE)
     c.loadFen("4k3/8/8/8/8/8/8/P7 w - - 0 1")
@@ -148,6 +149,12 @@ fun main() {
     for (v in GameVariant.entries) {
         val cc = ChessBoardController(v)
         expect("variant ${v.name} has legal moves", cc.legalMoves().isNotEmpty() && !cc.isGameOver)
+        if (v != GameVariant.HORDE) {
+            expect(
+                "variant ${v.name} starts with both kings",
+                cc.findKing(PieceColor.WHITE) != null && cc.findKing(PieceColor.BLACK) != null
+            )
+        }
     }
 
     println(if (fails == 0) "ALL VARIANT TESTS OK" else "$fails FAILURES")

@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,7 +109,7 @@ class MainActivity : ComponentActivity() {
         if (isInPictureInPictureMode) return
         try {
             val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(1, 1))
+                .setAspectRatio(Rational(16, 10))
                 .build()
             enterPictureInPictureMode(params)
         } catch (_: Exception) {
@@ -299,30 +300,86 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
     val matchState = session.matchState
     val eval = session.evalForCurrent()
     val suggestions = session.suggestions()
+    val evalWhiteWin = run {
+        val cp = eval?.scoreCp ?: 0
+        (1.0 / (1.0 + kotlin.math.exp(-cp / 400.0))).toFloat()
+    }
+    val evalLabel = eval?.scoreLabel() ?: "0.0"
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     fun scrollTop() { scope.launch { scroll.animateScrollTo(0) } }
+    var advancedControlsExpanded by remember { mutableStateOf(false) }
     val review = session.reviewState
     val end = session.gameEnd
     val showEnd = end != null && !session.gameEndHidden
 
-    // Picture-in-Picture: board only, no scroll chrome (fits 1:1 window)
+    // Picture-in-Picture: interactive board with a compact eval and move rail.
     if (inPictureInPicture) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            ChessBoardView(
-                controller = session.displayController(),
-                version = version,
-                flipped = session.flipped,
-                selected = session.selected,
-                targets = session.targets,
-                lastFrom = session.lastFrom,
-                lastTo = session.lastTo,
-                premove = null,
-                arrows = emptyList(),
-                interactive = matchState == MatchState.RUNNING && !session.previewing && !session.paused,
-                onTap = { r, c -> session.onSquareTap(r, c) },
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+        Row(
+            Modifier.fillMaxSize().padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PipEvaluationBar(
+                whiteWin = evalWhiteWin,
+                label = evalLabel,
+                modifier = Modifier.width(26.dp).fillMaxHeight()
             )
+            Spacer(Modifier.width(4.dp))
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxHeight(),
+                contentAlignment = Alignment.Center
+            ) {
+                val boardSize = minOf(maxWidth, maxHeight)
+                ChessBoardView(
+                    controller = session.displayController(),
+                    version = version,
+                    flipped = session.flipped,
+                    selected = session.selected,
+                    targets = session.targets,
+                    lastFrom = session.lastFrom,
+                    lastTo = session.lastTo,
+                    premove = null,
+                    arrows = emptyList(),
+                    interactive = matchState == MatchState.RUNNING && !session.previewing && !session.paused,
+                    onTap = { r, c -> session.onSquareTap(r, c) },
+                    modifier = Modifier.size(boardSize)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Column(
+                Modifier.width(36.dp).fillMaxHeight(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                suggestions.take(4).forEachIndexed { index, suggestion ->
+                    Surface(
+                        color = colors.card,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .padding(vertical = 2.dp)
+                            .size(30.dp)
+                            .clickable { session.playSuggestion(suggestion) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                "${index + 1}",
+                                color = colors.accent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+                if (suggestions.isEmpty()) {
+                    Text("…", color = colors.textSecondary, fontSize = 12.sp)
+                }
+                IconButton(
+                    onClick = { session.undo() },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.Undo, contentDescription = "Undo", tint = colors.accent)
+                }
+            }
         }
         return
     }
@@ -399,12 +456,13 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(bottom = 16.dp)
-    ) {
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(bottom = 72.dp)
+        ) {
         // Clocks
         if (matchState == MatchState.RUNNING || matchState == MatchState.OVER) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -415,13 +473,8 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
         }
 
         // Eval bar — always present so the board never jumps
-        val win = run {
-            val cp = eval?.scoreCp ?: 0
-            // simple logistic map of White-POV cp to 0..1
-            (1.0 / (1.0 + kotlin.math.exp(-cp / 400.0))).toFloat()
-        }
-        val label = eval?.scoreLabel() ?: "0.0"
-        MomentumBar(whiteWin = win, label = label, modifier = Modifier.padding(bottom = 8.dp))
+        MomentumBar(whiteWin = evalWhiteWin, label = evalLabel, modifier = Modifier.padding(bottom = 8.dp))
+        Spacer(Modifier.height(4.dp))
 
         // Board with start overlay
         ChessBoardView(
@@ -436,7 +489,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
             arrows = if (session.showPvHold && session.holdPvArrows.isNotEmpty()) session.holdPvArrows else session.previewArrows,
             interactive = matchState != MatchState.SETUP && !session.previewing && !session.paused,
             onTap = { r, c -> session.onSquareTap(r, c) },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().graphicsLayer(scaleX = 1.06f, scaleY = 1.06f),
             branchTint = session.branchMode,
             glyphSq = session.classGlyphSq,
             glyph = session.currentMoveClass?.badge?.takeIf { it.isNotBlank() },
@@ -485,12 +538,60 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
                 }
             }
         )
+        Spacer(Modifier.height(12.dp))
 
         if (session.previewing && session.previewCaption.isNotBlank()) {
             Text(session.previewCaption, color = colors.accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
         Text(session.statusLine(), color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
 
+            GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    SectionLabel("ENGINE SUGGESTIONS")
+                    if (suggestions.isEmpty()) {
+                        Text(if (session.thinking) "Thinking…" else "Evaluating…", color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
+                if (suggestions.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        suggestions.take(4).forEachIndexed { index, suggestion ->
+                            Surface(
+                                color = colors.surface,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clickable { session.playSuggestion(suggestion) }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "${index + 1}",
+                                        color = colors.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { session.undo() }) {
+                    Icon(Icons.Default.Undo, contentDescription = null, tint = colors.accent)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Undo", color = colors.accent)
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(visible = advancedControlsExpanded) {
+                Column {
         // Move list strip
         val sans = session.controller.moveHistorySan
         if (sans.isNotEmpty()) {
@@ -563,41 +664,6 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
             }
         }
 
-
-        Spacer(Modifier.height(12.dp))
-        GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
-            SectionLabel("ENGINE SUGGESTIONS")
-            if (suggestions.isEmpty()) {
-                Text(if (session.thinking) "Thinking…" else "Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
-            } else {
-                suggestions.forEachIndexed { idx, s ->
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = true,
-                        enter = androidx.compose.animation.fadeIn(
-                            animationSpec = androidx.compose.animation.core.tween(180, delayMillis = idx * 40)
-                        ) + androidx.compose.animation.expandVertically(
-                            animationSpec = androidx.compose.animation.core.tween(180, delayMillis = idx * 40)
-                        )
-                    ) {
-                        Surface(
-                            color = colors.surface,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                                .clickable { session.playSuggestion(s) }
-                        ) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                Text("${s.english}  ·  ${s.score}", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                                if (s.line.isNotBlank()) {
-                                    Text(s.line, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         Spacer(Modifier.height(12.dp))
         GlassCard(Modifier.fillMaxWidth()) {
@@ -732,7 +798,43 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
                         }
                     }
                 }
+                        }
+                    }
+                }
             }
+        }
+        SmallFloatingActionButton(
+            onClick = { advancedControlsExpanded = !advancedControlsExpanded },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+            containerColor = colors.accent,
+            contentColor = if (colors.isDark) colors.bg else Color.White
+        ) {
+            Icon(
+                if (advancedControlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (advancedControlsExpanded) "Collapse controls" else "Expand controls"
+            )
+        }
+    }
+}
+
+@Composable
+private fun PipEvaluationBar(whiteWin: Float, label: String, modifier: Modifier = Modifier) {
+    val ratio = whiteWin.coerceIn(0.03f, 0.97f)
+    Column(
+        modifier.padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, color = LocalNexusColors.current.textPrimary, fontSize = 9.sp, maxLines = 1)
+        Spacer(Modifier.height(3.dp))
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .border(1.dp, LocalNexusColors.current.border, RoundedCornerShape(6.dp))
+        ) {
+            Box(Modifier.fillMaxWidth().weight(1f - ratio).background(Color(0xFF3D3228)))
+            Box(Modifier.fillMaxWidth().weight(ratio).background(Color(0xFFF0E6D2)))
         }
     }
 }

@@ -158,7 +158,7 @@ enum class GameVariant(
     UPSIDE_DOWN("Upside Down", "Armies start on opposite ranks", "Chaos Armies", "Checkmate",
         "RNBQKBNR/PPPPPPPP/8/8/8/8/pppppppp/rnbqkbnr w KQkq - 0 1"),
     MIRROR_SYMMETRY("Mirror Symmetry", "Mirrored starting armies", "Chaos Armies", "Checkmate",
-        "rnbqkbnr/pppppppp/8/8/8/8/pppppppp/rnbqkbnr w - - 0 1"),
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"),
     ONLY_PAWNS_WHITE("Only Pawns (White)", "White has only pawns and king", "Chaos Armies", "Checkmate",
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/4K3 w kq - 0 1"),
     ONLY_PAWNS_BLACK("Only Pawns (Black)", "Black has only pawns and king", "Chaos Armies", "Checkmate",
@@ -186,10 +186,10 @@ enum class GameVariant(
     // ---- House Rules (custom movement / capture — built-in engine only; Stockfish stays on FIDE) ----
     BISHOPS_VS_KNIGHTS(
         "Bishops vs Knights", "White bishops-only army vs Black knights-only army", "House Rules", "Checkmate",
-        "1n1n1n1n/pppppppp/8/8/8/8/PPPPPPPP/1B1B1B1B w - - 0 1", standardRules = false),
+        "1n1nkn1n/pppppppp/8/8/8/8/PPPPPPPP/1B1BK1B1 w - - 0 1", standardRules = false),
     QUEENS_VS_ROOKS_KNIGHTS(
         "5 Queens vs Rooks+Knights", "5 queens + pawn row vs 5 rooks, 5 knights, 5 pawns", "House Rules", "Checkmate",
-        "nnnnn3/ppppp3/8/8/8/8/PPPPP3/QQQQQ2K w - - 0 1", standardRules = false),
+        "nnnnnk2/ppppp3/8/8/8/8/PPPPP3/QQQQQ2K w - - 0 1", standardRules = false),
     SNIPER_BISHOPS(
         "Sniper Bishops", "Bishops capture without moving (fire along diagonals)", "House Rules", "Checkmate",
         STANDARD_FEN, standardRules = false),

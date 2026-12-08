@@ -1,7 +1,7 @@
 package com.pixelpop25.n64speedchess.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -104,26 +104,37 @@ fun ChessBoardView(
     var dragPiece by remember { mutableStateOf<ChessPiece?>(null) }
     var dragFrom by remember { mutableStateOf<Sq?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
-    var dragOrigin by remember { mutableStateOf(Offset.Zero) }
+    var dragGrabPoint by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
 
-    // Only animate once per distinct lastFrom→lastTo pair (never loop on version bumps)
+    // Animate each move once; always clear the overlay if a newer move or reset cancels it.
     var lastAnimatedKey by remember { mutableStateOf<Pair<Sq, Sq>?>(null) }
     LaunchedEffect(lastFrom, lastTo) {
-        if (lastFrom != null && lastTo != null) {
-            val key = lastFrom to lastTo
-            if (key == lastAnimatedKey) return@LaunchedEffect
-            lastAnimatedKey = key
-            animPiece = controller.board[lastTo.first][lastTo.second]
-            animFrom = lastFrom
-            animTo = lastTo
-            progress.snapTo(0f)
-            progress.animateTo(1f, animationSpec = tween(moveAnimMs, easing = FastOutSlowInEasing))
-            // Leave piece visible at destination by clearing anim state once only
+        val from = lastFrom
+        val to = lastTo
+        if (from == null || to == null) {
+            lastAnimatedKey = null
+            progress.snapTo(1f)
             animPiece = null
             animFrom = null
             animTo = null
-        } else {
-            lastAnimatedKey = null
+            return@LaunchedEffect
+        }
+
+        val key = from to to
+        if (key == lastAnimatedKey) return@LaunchedEffect
+        lastAnimatedKey = key
+        animPiece = controller.board[to.first][to.second]
+        animFrom = from
+        animTo = to
+        progress.snapTo(0f)
+        try {
+            progress.animateTo(1f, animationSpec = tween(moveAnimMs.coerceAtLeast(1), easing = LinearEasing))
+        } finally {
+            if (lastAnimatedKey == key) {
+                animPiece = null
+                animFrom = null
+                animTo = null
+            }
         }
     }
 
@@ -163,6 +174,10 @@ fun ChessBoardView(
                             dragFrom = sq
                             dragPiece = piece
                             dragOffset = off
+                            dragGrabPoint = Offset(
+                                ((off.x % cell) / cell).coerceIn(0f, 1f),
+                                ((off.y % cell) / cell).coerceIn(0f, 1f)
+                            )
                         }
                     },
                     onDrag = { change, _ ->
@@ -318,17 +333,18 @@ fun ChessBoardView(
                 val cellDp = maxWidth / 8
                 val density = LocalDensity.current
                 val cellPx = with(density) { cellDp.toPx() }
+                val floatingPiecePx = cellPx * 1.2f
                 Image(
                     painter = painterResource(PieceImages.res(dragPiece!!)),
                     contentDescription = null,
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                (dragOffset.x - cellPx / 2f).roundToInt(),
-                                (dragOffset.y - cellPx / 2f).roundToInt()
+                                (dragOffset.x - dragGrabPoint.x * floatingPiecePx).roundToInt(),
+                                (dragOffset.y - dragGrabPoint.y * floatingPiecePx).roundToInt()
                             )
                         }
-                        .size(cellDp * 2.5f)
+                        .size(cellDp * 1.2f)
                         .padding(1.dp)
                 )
             }
