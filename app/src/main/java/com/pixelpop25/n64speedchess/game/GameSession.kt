@@ -1185,16 +1185,17 @@ class GameSession(
         reviewAutoplaying = true
         reviewAutoJob = scope.launch {
             try {
-                if (forward) {
-                    while (isActive && reviewPly < importedUcis.size) {
+                while (isActive) {
+                    val previousPly = reviewPly
+                    if (forward) {
+                        if (reviewPly >= importedUcis.size) break
                         reviewNext()
-                        delay(1400)
-                    }
-                } else {
-                    while (isActive && reviewPly > 0) {
+                    } else {
+                        if (reviewPly <= 0) break
                         reviewPrev()
-                        delay(1400)
                     }
+                    if (reviewPly == previousPly) break
+                    if (reviewPly in 1 until importedUcis.size) delay(1400)
                 }
             } finally {
                 reviewAutoplaying = false

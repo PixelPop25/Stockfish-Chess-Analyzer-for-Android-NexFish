@@ -7,7 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -103,12 +103,13 @@ fun ChessBoardView(
     // Drag state (Lichess-style piece dragging)
     var dragPiece by remember { mutableStateOf<ChessPiece?>(null) }
     var dragFrom by remember { mutableStateOf<Sq?>(null) }
+    var dragTargets by remember { mutableStateOf<List<Sq>>(emptyList()) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var dragGrabPoint by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
 
     // Animate each move once; always clear the overlay if a newer move or reset cancels it.
     var lastAnimatedKey by remember { mutableStateOf<Pair<Sq, Sq>?>(null) }
-    LaunchedEffect(lastFrom, lastTo) {
+    LaunchedEffect(lastFrom, lastTo, moveAnimMs) {
         val from = lastFrom
         val to = lastTo
         if (from == null || to == null) {
@@ -123,6 +124,13 @@ fun ChessBoardView(
         val key = from to to
         if (key == lastAnimatedKey) return@LaunchedEffect
         lastAnimatedKey = key
+        if (moveAnimMs <= 0) {
+            progress.snapTo(1f)
+            animPiece = null
+            animFrom = null
+            animTo = null
+            return@LaunchedEffect
+        }
         animPiece = controller.board[to.first][to.second]
         animFrom = from
         animTo = to
@@ -162,22 +170,28 @@ fun ChessBoardView(
                     tap.value(sq.first, sq.second)
                 }
             }
-            .pointerInput(interactive, flipped) {
+            .pointerInput(interactive, flipped, version) {
                 if (!interactive) return@pointerInput
                 val cell = size.width / 8f
-                // Hold-drag is visual only: scale up, follow finger, snap back on release (no move)
-                detectDragGestures(
+                var legalDrops: List<Sq> = emptyList()
+                detectDragGesturesAfterLongPress(
                     onDragStart = { off ->
                         val sq = screenToBoard(off.x, off.y, cell)
                         val piece = controller.board[sq.first][sq.second]
-                        if (piece != null) {
-                            dragFrom = sq
-                            dragPiece = piece
-                            dragOffset = off
-                            dragGrabPoint = Offset(
-                                ((off.x % cell) / cell).coerceIn(0f, 1f),
-                                ((off.y % cell) / cell).coerceIn(0f, 1f)
-                            )
+                        if (piece != null && piece.color == controller.activeColor) {
+                            legalDrops = controller.generateLegal(controller.activeColor)
+                                .filter { it.fr == sq.first && it.fc == sq.second }
+                                .map { it.tr to it.tc }
+                            if (legalDrops.isNotEmpty()) {
+                                dragFrom = sq
+                                dragPiece = piece
+                                dragTargets = legalDrops
+                                dragOffset = off
+                                dragGrabPoint = Offset(
+                                    ((off.x % cell) / cell).coerceIn(0f, 1f),
+                                    ((off.y % cell) / cell).coerceIn(0f, 1f)
+                                )
+                            }
                         }
                     },
                     onDrag = { change, _ ->
@@ -187,13 +201,24 @@ fun ChessBoardView(
                         }
                     },
                     onDragEnd = {
-                        // Cancel — piece falls back; taps alone play moves
+                        val from = dragFrom
+                        val to = screenToBoard(dragOffset.x, dragOffset.y, cell)
+                        if (from != null &&
+                            dragOffset.x in 0f..size.width.toFloat() &&
+                            dragOffset.y in 0f..size.height.toFloat() &&
+                            to in legalDrops
+                        ) {
+                            tap.value(from.first, from.second)
+                            tap.value(to.first, to.second)
+                        }
                         dragPiece = null
                         dragFrom = null
+                        dragTargets = emptyList()
                     },
                     onDragCancel = {
                         dragPiece = null
                         dragFrom = null
+                        dragTargets = emptyList()
                     }
                 )
             }
@@ -218,7 +243,7 @@ fun ChessBoardView(
             if (controller.isInCheck) {
                 controller.findKing(controller.activeColor)?.let { fill(it, BoardCheckRed) }
             }
-            for (t in targets) {
+            for (t in (targets + dragTargets).distinct()) {
                 val tl = topLeft(t.first, t.second)
                 val center = Offset(tl.x + s / 2, tl.y + s / 2)
                 if (controller.board[t.first][t.second] == null) {
@@ -333,18 +358,17 @@ fun ChessBoardView(
                 val cellDp = maxWidth / 8
                 val density = LocalDensity.current
                 val cellPx = with(density) { cellDp.toPx() }
-                val floatingPiecePx = cellPx * 1.2f
                 Image(
                     painter = painterResource(PieceImages.res(dragPiece!!)),
                     contentDescription = null,
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                (dragOffset.x - dragGrabPoint.x * floatingPiecePx).roundToInt(),
-                                (dragOffset.y - dragGrabPoint.y * floatingPiecePx).roundToInt()
+                                (dragOffset.x - dragGrabPoint.x * cellPx).roundToInt(),
+                                (dragOffset.y - dragGrabPoint.y * cellPx).roundToInt()
                             )
                         }
-                        .size(cellDp * 1.2f)
+                        .size(cellDp)
                         .padding(1.dp)
                 )
             }

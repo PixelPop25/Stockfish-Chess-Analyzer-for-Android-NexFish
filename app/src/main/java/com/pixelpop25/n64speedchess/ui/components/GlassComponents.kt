@@ -1,11 +1,6 @@
 package com.pixelpop25.n64speedchess.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -67,14 +62,7 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = LocalNexusColors.current
-    val infinite = rememberInfiniteTransition(label = "pulse")
-    val pulseAlpha by infinite.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.75f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Reverse),
-        label = "pulseAlpha"
-    )
-    val borderColor = if (pulse) colors.accent.copy(alpha = pulseAlpha) else colors.border
+    val borderColor = if (pulse) colors.accent.copy(alpha = 0.55f) else colors.border
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
@@ -93,11 +81,16 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 /** Fixed-height evaluation bar: White on the left, Black on the right. */
 @Composable
-fun MomentumBar(whiteWin: Float, label: String, modifier: Modifier = Modifier) {
+fun MomentumBar(
+    whiteWin: Float,
+    label: String,
+    modifier: Modifier = Modifier,
+    animate: Boolean = true
+) {
     val colors = LocalNexusColors.current
     val ratio by animateFloatAsState(
         targetValue = whiteWin.coerceIn(0.03f, 0.97f),
-        animationSpec = tween(durationMillis = 450),
+        animationSpec = tween(durationMillis = if (animate) 450 else 0),
         label = "momentum"
     )
     Row(
