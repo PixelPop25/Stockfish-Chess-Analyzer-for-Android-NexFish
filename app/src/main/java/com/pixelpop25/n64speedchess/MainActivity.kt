@@ -223,6 +223,7 @@ fun NexusApp(
             }
         }
             }
+}
 
 @Composable
 private fun PlayTab(session: GameSession, colors: NexusColors) {
@@ -678,7 +679,6 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
     }
 }
     }
-}
 
 @Composable
 private fun CtrlIcon(
