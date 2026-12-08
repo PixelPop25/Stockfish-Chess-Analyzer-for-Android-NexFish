@@ -195,7 +195,7 @@ fun NexusApp(
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad).padding(horizontal = 12.dp)) {
             when (screen) {
-                AppScreen.PLAY -> PlayTab(playSession, colors)
+                AppScreen.PLAY -> PlayTab(playSession, colors, status.message)
                 AppScreen.ACADEMY -> AcademyTab(academySession, colors)
                 AppScreen.GAMES -> GamesTab(gamesSession, colors)
                 AppScreen.SETTINGS -> SettingsTab(
@@ -226,7 +226,7 @@ fun NexusApp(
 }
 
 @Composable
-private fun PlayTab(session: GameSession, colors: NexusColors) {
+private fun PlayTab(session: GameSession, colors: NexusColors, engineMessage: String) {
     // Touch session state so recomposition tracks mutations
     val version = session.version
     val matchState = session.matchState
@@ -381,6 +381,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
             branchTint = session.branchMode,
             glyphSq = session.classGlyphSq,
             glyph = session.currentMoveClass?.badge?.takeIf { it.isNotBlank() },
+            moveAnimMs = 0,
             overlay = {
                 if (matchState == MatchState.SETUP) {
                     Box(
@@ -430,6 +431,9 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
             Text(session.previewCaption, color = colors.accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
         Text(session.statusLine(), color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        if (engineMessage.isNotBlank()) {
+            Text(engineMessage, color = colors.danger, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
 
         // Move list strip
         val sans = session.controller.moveHistorySan
@@ -547,7 +551,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         GlassCard(Modifier.fillMaxWidth()) {
             SectionLabel("ENGINE STRENGTH  ${session.engineElo}")
             Text(
-                "Default 3200 = full strength. Lower the slider to handicap vs-engine games. Suggestions and Engine Move always use max strength.",
+                "Default 2000 Elo. Lower the slider to handicap vs-engine games. Suggestions and Engine Move always use max strength.",
                 color = colors.textSecondary,
                 fontSize = 11.sp
             )

@@ -50,12 +50,9 @@ data class EngineStatus(
 )
 
 /**
- * One place for every engine the app can use, in this order (AUTO mode):
- *   1. memory LRU + Room cache  -> instant (0 ms), no network
- *   2. local Stockfish (bundled libstockfish.so or an installed ARM64 binary), multi-threaded UCI
- *   3. online Stockfish APIs
- *   4. the built-in rules-aware engine ([SimpleEngine]) - always available, also the only engine
- *      that understands the chaos variants.
+ * One place for every engine the app can use. ONLINE_ONLY is the default; AUTO and OFFLINE_ONLY
+ * explicitly allow local Stockfish. Custom-rule variants always use the built-in rules-aware engine,
+ * because neither online nor standard UCI engines understand their rules.
  *
  * All analysis functions are cancellable suspend functions and return an [EngineEval] stamped with
  * the position it belongs to, so a late answer for an old board can never be shown for a new one.
@@ -67,12 +64,12 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
     private val prefs = context.getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
     private val memory = LruCache<String, EngineEval>(24000)
 
-    private val _status = MutableStateFlow(EngineStatus("Starting…", false, null, EngineMode.AUTO))
+    private val _status = MutableStateFlow(EngineStatus("Starting…", false, null, EngineMode.ONLINE_ONLY))
     val status: StateFlow<EngineStatus> = _status
 
     @Volatile private var mode: EngineMode = runCatching {
-        EngineMode.valueOf(prefs.getString("mode", EngineMode.AUTO.name) ?: EngineMode.AUTO.name)
-    }.getOrDefault(EngineMode.AUTO)
+        EngineMode.valueOf(prefs.getString("mode", EngineMode.ONLINE_ONLY.name) ?: EngineMode.ONLINE_ONLY.name)
+    }.getOrDefault(EngineMode.ONLINE_ONLY)
 
     private var uci: UciEngine? = null
     private val uciStartMutex = Mutex()
@@ -85,7 +82,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
 
     init {
         publish("")
-        scope.launch { ensureOffline() }
+        if (mode != EngineMode.ONLINE_ONLY) scope.launch { ensureOffline() }
     }
 
     // ------------------------------------------------------------------ status / settings
@@ -93,6 +90,10 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
     fun setMode(m: EngineMode) {
         mode = m
         prefs.edit().putString("mode", m.name).apply()
+        if (m == EngineMode.ONLINE_ONLY) {
+            uci?.quit()
+            uci = null
+        }
         publish("")
         if (m != EngineMode.ONLINE_ONLY) scope.launch { ensureOffline() }
     }
@@ -199,6 +200,11 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                 result = onlineAnalyze(pos, fen, key, depth.coerceIn(1, 15))
             }
         }
+        if (result == null && mode == EngineMode.ONLINE_ONLY && pos.variant.standardRules) {
+            val message = "Online engine unavailable. Check your connection or select Auto/Offline in Settings."
+            publish(message)
+            throw IllegalStateException(message)
+        }
         val finalResult: EngineEval = result ?: builtInAnalyze(pos, key, depth, mpv)
         store(fen, pos.variant.name, finalResult)
         return finalResult
@@ -243,6 +249,10 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                 val e = onlineAnalyze(pos, fen, key, d)
                 val mv = e?.bestMove
                 if (mv != null && pos.isLegalUci(mv)) return mv
+            }
+            if (mode == EngineMode.ONLINE_ONLY) {
+                publish("Online engine unavailable. Check your connection or select Auto/Offline in Settings.")
+                return null
             }
         }
         return withContext(Dispatchers.Default) {
@@ -301,6 +311,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
             return null
         }
         onlineFailures = 0
+        publish("")
         var cp = r.cp
         var mate = r.mate
         // Safety net: if an API reported from the other side's point of view, a huge material

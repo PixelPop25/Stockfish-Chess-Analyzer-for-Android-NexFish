@@ -17,6 +17,8 @@ fun expect(n: String, b: Boolean) = println((if (b) "PASS " else "FAIL ") + n)
 fun main() = runBlocking {
     val dao = FakeDao()
     val em = EngineManager(Context(), dao)
+    expect("online engine is the default", em.currentMode() == EngineMode.ONLINE_ONLY)
+    em.setMode(EngineMode.AUTO)
     var tries = 0
     while (!em.status.value.offlineReady && tries++ < 100) delay(100)
     println("status: ${em.status.value}")

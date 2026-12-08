@@ -185,12 +185,12 @@ enum class GameVariant(
 
     // ---- House Rules (custom movement / capture — built-in engine only; Stockfish stays on FIDE) ----
     BISHOPS_VS_KNIGHTS(
-        "Bishops vs Knights", "White bishops-only army vs Black knights-only army", "House Rules", "Checkmate",
-        "1n1nkn1n/pppppppp/8/8/8/8/PPPPPPPP/1B1BK1B1 w - - 0 1", standardRules = false),
+        "Bishops vs Knights", "Four bishops vs four knights with equal pawns", "House Rules", "Checkmate",
+        "1n1nkn1n/pppppppp/8/8/8/8/PPPPPPPP/1B1BKB1B w - - 0 1", standardRules = false),
     QUEENS_VS_ROOKS_KNIGHTS(
-            "5 Queens vs Rooks+Knights", "Five queens and pawns vs four knights, two castling rooks, and a king",
+            "2 Queens vs 2 Rooks + 2 Knights", "Two queens vs two rooks and two knights, with equal pawns",
             "House Rules", "Checkmate",
-            "rnn1knnr/pppppppp/8/8/8/8/PPPPP3/QQQQQ2K w kq - 0 1", standardRules = false),
+            "r1n1kn1r/pppppppp/8/8/8/8/PPPPPPPP/1Q2K1Q1 w - - 0 1", standardRules = false),
     SNIPER_BISHOPS(
         "Sniper Bishops", "Bishops capture without moving (fire along diagonals)", "House Rules", "Checkmate",
         STANDARD_FEN, standardRules = false),

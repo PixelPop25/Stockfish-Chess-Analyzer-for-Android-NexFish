@@ -278,6 +278,27 @@ fun main() {
     expect("force-capture mode filters quiet moves", c.legalMoves().isNotEmpty() &&
         c.legalMoves().all { it.isCapture })
 
+    // --- balanced House Rules starting armies
+    fun material(color: PieceColor): Int =
+        c.board.flatten().filterNotNull().filter { it.color == color }.sumOf { it.type.centipawns }
+    fun pawns(color: PieceColor): Int =
+        c.board.flatten().count { it?.color == color && it?.type == PieceType.PAWN }
+
+    c = ChessBoardController(GameVariant.BISHOPS_VS_KNIGHTS)
+    expect("bishops-vs-knights has four equal-value minors and equal pawns",
+        c.board.flatten().count { it?.color == PieceColor.WHITE && it?.type == PieceType.BISHOP } == 4 &&
+            c.board.flatten().count { it?.color == PieceColor.BLACK && it?.type == PieceType.KNIGHT } == 4 &&
+            kotlin.math.abs(material(PieceColor.WHITE) - material(PieceColor.BLACK)) <= 40 &&
+            pawns(PieceColor.WHITE) == pawns(PieceColor.BLACK))
+
+    c = ChessBoardController(GameVariant.QUEENS_VS_ROOKS_KNIGHTS)
+    expect("queens-vs-rooks-and-knights has balanced material and equal pawns",
+        c.board.flatten().count { it?.color == PieceColor.WHITE && it?.type == PieceType.QUEEN } == 2 &&
+            c.board.flatten().count { it?.color == PieceColor.BLACK && it?.type == PieceType.ROOK } == 2 &&
+            c.board.flatten().count { it?.color == PieceColor.BLACK && it?.type == PieceType.KNIGHT } == 2 &&
+            kotlin.math.abs(material(PieceColor.WHITE) - material(PieceColor.BLACK)) <= 200 &&
+            pawns(PieceColor.WHITE) == pawns(PieceColor.BLACK))
+
     // --- every variant start is playable
     for (v in GameVariant.entries) {
         val cc = ChessBoardController(v)

@@ -6,8 +6,9 @@ Lightweight Android chess app focused on analysis, sparring, puzzles, and traini
 
 Modern phones are almost always online, so:
 
-- **Default**: Online Stockfish APIs (stockfish.online + chess-api.com fallback). Strong enough for analysis and engine games.
+- **Default**: Online-only Stockfish APIs (stockfish.online + chess-api.com fallback). Local Stockfish is not started unless you select an offline/automatic mode.
 - **Optional Offline**: Load a local Stockfish binary (ARM64) via Storage Access Framework if you want true offline play or higher depth.
+- Custom-rule variants use the built-in rules-aware engine because online Stockfish does not support their rules.
 
 No paid APIs. No cloud accounts required for core features. APK stays small.
 

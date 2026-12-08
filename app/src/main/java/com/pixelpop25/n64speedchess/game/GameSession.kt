@@ -80,7 +80,7 @@ class GameSession(
     var matchState by mutableStateOf(MatchState.SETUP); private set
     var colorChoice by mutableStateOf(ColorChoice.WHITE)
     var humanColor by mutableStateOf(PieceColor.WHITE); private set
-    var engineElo by mutableIntStateOf(3200)
+    var engineElo by mutableIntStateOf(2000)
     /** When set, the engine side plays in this legend's style. */
     var opponentBot by mutableStateOf<com.pixelpop25.n64speedchess.chess.LegendBot?>(null)
     var timeControl by mutableStateOf(TimeControl.CLASSICAL_10)
@@ -566,7 +566,9 @@ class GameSession(
             try {
                 var e = engine.analyze(snap, depth = 10, multiPv = 4)
                 // Online APIs often return a single line — fill multipv from the built-in engine so the UI shows 5–7 ideas
-                if (e.lines.size < 3 && snap.variant.standardRules) {
+                if (e.lines.size < 3 && snap.variant.standardRules &&
+                    engine.currentMode() != com.pixelpop25.n64speedchess.engine.EngineMode.ONLINE_ONLY
+                ) {
                     val local = engine.analyze(snap, depth = 8, multiPv = 4, allowOnline = false)
                     if (local.lines.size > e.lines.size) {
                         e = e.copy(
