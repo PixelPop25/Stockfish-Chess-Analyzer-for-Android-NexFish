@@ -81,6 +81,49 @@ class GameReviewResult(
     fun accuracy(color: PieceColor) = if (color == PieceColor.WHITE) whiteAccuracy else blackAccuracy
     fun acpl(color: PieceColor) = if (color == PieceColor.WHITE) whiteAcpl else blackAcpl
     fun count(color: PieceColor, c: MoveClassification): Int = moves.count { it.color == color && it.classification == c }
+
+    fun coachSummary(color: PieceColor): List<String> {
+        val sideMoves = moves.filter { it.color == color }
+        val errors = sideMoves
+            .filter {
+                it.classification == MoveClassification.INACCURACY ||
+                    it.classification == MoveClassification.MISTAKE ||
+                    it.classification == MoveClassification.BLUNDER
+            }
+            .sortedByDescending { it.winPercentLoss }
+        val strongMoves = sideMoves.count {
+            it.classification == MoveClassification.BRILLIANT ||
+                it.classification == MoveClassification.GREAT ||
+                it.classification == MoveClassification.BEST ||
+                it.classification == MoveClassification.EXCELLENT ||
+                it.classification == MoveClassification.GOOD
+        }
+        if (errors.isEmpty()) {
+            return listOf(
+                if (strongMoves > 0) {
+                    "No major mistakes. You found $strongMoves strong moves."
+                } else {
+                    "No major evaluation swings stood out in this game."
+                }
+            )
+        }
+
+        val focus = when {
+            errors.any { it.classification == MoveClassification.BLUNDER } ->
+                "Before committing, check for hanging pieces and forcing replies."
+            errors.any { it.classification == MoveClassification.MISTAKE } ->
+                "Compare a few candidate moves before committing."
+            else -> "Look for a more active or safer continuation in the critical positions."
+        }
+        return buildList {
+            add(focus)
+            errors.take(2).forEach { move ->
+                val best = move.bestUci?.takeIf { it.isNotBlank() }?.let { " Engine preferred $it." }.orEmpty()
+                add("Move ${move.moveNumber} ${move.san}: ${move.classification.label}.$best")
+            }
+            if (strongMoves > 0) add("You also found $strongMoves strong moves.")
+        }
+    }
 }
 
 object GameReviewer {
@@ -130,17 +173,17 @@ object GameReviewer {
         var cplW = 0L; var cntW = 0
         var cplB = 0L; var cntB = 0
 
-        val startWhite = fens.first().split(" ").getOrNull(1) != "b"
         val probe = ChessBoardController(variant, autoInit = false)
 
         for (i in 0 until n) {
-            val moverWhite = if (startWhite) i % 2 == 0 else i % 2 == 1
+            val beforeFen = fens[i].split(Regex("\\s+"))
+            val moverWhite = beforeFen.getOrNull(1) != "b"
             val color = if (moverWhite) PieceColor.WHITE else PieceColor.BLACK
             val before = evals[i]
             val after = evals[i + 1]
             val played = ucis[i]
             val best = before.bestMove.ifBlank { null }
-            val isBest = best != null && best.take(4) == played.take(4)
+            val isBest = MoveClassifier.matchesUci(best, played)
 
             val winBefore = moverWin(before, moverWhite)
             var winAfter = moverWin(after, moverWhite)
@@ -164,11 +207,12 @@ object GameReviewer {
                 evalCpAfter = after.scoreCp.coerceIn(-CLAMP, CLAMP),
                 mover = color,
                 secondBestCpBefore = before.lines.getOrNull(1)?.scoreCp,
-                isSacrifice = sacrifice
+                isSacrifice = sacrifice,
+                winPercentLoss = loss
             )
 
             val ply = i + 1
-            val fullMove = if (startWhite) i / 2 + 1 else (i + 1) / 2 + 1
+            val fullMove = beforeFen.getOrNull(5)?.toIntOrNull() ?: (i / 2 + 1)
             val rec = MoveRecord(
                 ply = ply,
                 moveNumber = fullMove,

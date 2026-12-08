@@ -111,10 +111,15 @@ object SimpleEngine {
                     val scored = ArrayList<ScoredLine>()
                     for (m in order) {
                         val alphaRoot = if (scored.size >= k) scored[k - 1].score else -INF
+                        val rootSide = g.activeColor
                         val u = g.doMove(m)
                         pvLen[1] = 0
                         val sc = try {
-                            -negamax(depth - 1, -INF, -alphaRoot, 1)
+                            if (g.activeColor == rootSide) {
+                                negamax(depth - 1, alphaRoot, INF, 1)
+                            } else {
+                                -negamax(depth - 1, -INF, -alphaRoot, 1)
+                            }
                         } finally {
                             g.undoDo(u)
                         }
@@ -205,9 +210,17 @@ object SimpleEngine {
             val ordered = orderMoves(moves, null, ply)
             var best = -INF
             for (m in ordered) {
+                val sideToMove = g.activeColor
                 val u = g.doMove(m)
-                val sc = -negamax(depth - 1, -beta, -alpha, ply + 1)
-                g.undoDo(u)
+                val sc = try {
+                    if (g.activeColor == sideToMove) {
+                        negamax(depth - 1, alpha, beta, ply + 1)
+                    } else {
+                        -negamax(depth - 1, -beta, -alpha, ply + 1)
+                    }
+                } finally {
+                    g.undoDo(u)
+                }
                 if (sc > best) {
                     best = sc
                     if (sc > alpha) {
@@ -240,7 +253,9 @@ object SimpleEngine {
             nodes++
             checkTime()
             var alpha = alphaIn
-            val forced = g.variant == GameVariant.ANTICHESS || g.variant == GameVariant.MANDATORY_CAPTURE
+            val forced = g.variant == GameVariant.ANTICHESS ||
+                g.variant == GameVariant.MANDATORY_CAPTURE ||
+                g.variant == GameVariant.FORCE_CAPTURE
             val standPat = evaluate()
             if (!forced) {
                 if (standPat >= beta) return standPat
@@ -252,16 +267,22 @@ object SimpleEngine {
             if (caps.isEmpty()) return standPat
             var best = if (forced) -INF else standPat
             for (m in orderMoves(caps, null)) {
+                val sideToMove = g.activeColor
                 val u = g.doMove(m)
                 val child = g.generateLegal()
                 val res = g.terminalResult(child)
-                val sc = if (res != null) {
+                val childScore = if (res != null) {
                     val w = res.winner
                     when {
                         w == null -> 0
                         w == g.activeColor -> MATE - ply
                         else -> -(MATE - ply)
-                    }.let { -it }
+                    }
+                } else null
+                val sc = if (childScore != null) {
+                    if (g.activeColor == sideToMove) childScore else -childScore
+                } else if (g.activeColor == sideToMove) {
+                    quiesce(alpha, beta, ply + 1, qd + 1, child)
                 } else {
                     -quiesce(-beta, -alpha, ply + 1, qd + 1, child)
                 }
@@ -301,7 +322,26 @@ object SimpleEngine {
             val p = b[r][c] ?: continue
             val white = p.color == PieceColor.WHITE
             val rel = if (white) 7 - r else r // 0 = own back rank
-            var v = if (p.type == PieceType.KING && anti) 280 else p.type.centipawns
+            var value = when (g.variant) {
+                GameVariant.ROTATED_SLIDERS -> when (p.type) {
+                    PieceType.ROOK -> 330
+                    PieceType.BISHOP -> 320
+                    PieceType.KNIGHT -> 500
+                    else -> p.type.centipawns
+                }
+                GameVariant.SNIPER_BISHOPS ->
+                    if (p.type == PieceType.BISHOP) 500 else p.type.centipawns
+                GameVariant.LONG_KNIGHTS ->
+                    if (p.type == PieceType.KNIGHT) 450 else p.type.centipawns
+                else -> p.type.centipawns
+            }
+            if (p.type != PieceType.KING && g.variant == GameVariant.FIVE_MOVE_LIFE) {
+                value = (value * (1.0 - 0.08 * g.pieceMoveCountAt(r, c))).toInt()
+            }
+            if (p.type != PieceType.KING && g.variant == GameVariant.IDLE_VANISH) {
+                value = (value * (1.0 - 0.1 * g.pieceIdlePliesAt(r, c))).toInt()
+            }
+            var v = if (p.type == PieceType.KING && anti) 280 else value
             if (!anti) v += pst(p.type, rel, c, endgame)
             if (p.type == PieceType.BISHOP) { if (white) wBishops++ else bBishops++ }
             if (p.type == PieceType.KING) { if (white) wKing = r to c else bKing = r to c }

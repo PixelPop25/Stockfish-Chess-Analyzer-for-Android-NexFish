@@ -199,7 +199,7 @@ class GameSession(
             val english = MoveLanguage.describe(controller, l.uci) ?: continue
             val pvText = MoveLanguage.numberedLine(controller, l.pv, 6)
             out.add(Suggestion(l.uci, english, com.pixelpop25.n64speedchess.engine.EvalText.score(l.scoreCp, l.mateIn), pvText))
-            if (out.size >= 7) break
+            if (out.size >= 4) break
         }
         return out
     }
@@ -305,7 +305,9 @@ class GameSession(
     private fun afterMove(playedUci: String? = null) {
         val info = controller.lastMoveInfo
         selected = null; targets = emptyList()
-        if (matchState == MatchState.RUNNING && !branchMode && info != null) addIncrement(info.mover)
+        if (matchState == MatchState.RUNNING && !branchMode && info != null &&
+            controller.activeColor != info.mover
+        ) addIncrement(info.mover)
         // Live classification glyph on the destination square
         classGlyphSq = lastTo
         if (!teachingMode) {
@@ -427,6 +429,8 @@ class GameSession(
         val key = currentKey()
         thinking = true
         engineJob = scope.launch {
+            var cancelled = false
+            var madeMove = false
             try {
                 val t0 = System.nanoTime()
                 val bot = opponentBot
@@ -457,6 +461,7 @@ class GameSession(
                     if (m != null) {
                         captureEvalBeforeMove()
                         if (controller.makeMove(m)) {
+                            madeMove = true
                             lastFrom = m.fr to m.fc; lastTo = m.tr to m.tc
                             thinking = false
                             afterMove(playedUci = mv)
@@ -464,9 +469,18 @@ class GameSession(
                     }
                 }
             } catch (ce: CancellationException) {
+                cancelled = true
                 throw ce
             } finally {
                 thinking = false
+                if (!cancelled) {
+                    engineJob = null
+                    if (madeMove && matchState == MatchState.RUNNING && !branchMode &&
+                        !controller.isGameOver && controller.activeColor != humanColor
+                    ) {
+                        maybeEngineMove()
+                    }
+                }
             }
         }
     }
@@ -735,10 +749,12 @@ class GameSession(
         var n = 0
         if ((matchState == MatchState.RUNNING || undoingTerminalMatch) && !branchMode) {
             // take back until it is the human's turn again
-            while (controller.canUndo() && (controller.activeColor != humanColor || n == 0)) {
+            while (controller.canUndo() &&
+                (controller.activeColor != humanColor || n == 0 || !controller.isAtTurnStart)
+            ) {
                 if (!controller.undoMove()) break
                 n++
-                if (controller.activeColor == humanColor) break
+                if (controller.activeColor == humanColor && controller.isAtTurnStart) break
             }
         } else if (controller.canUndo()) { controller.undoMove(); n = 1 }
         if (n == 0) return
@@ -934,7 +950,7 @@ class GameSession(
     /** Scores the game that just ended; the overlay shows the accuracy of both sides when it is done. */
     private fun startReview(end: GameEnd) {
         val ucis = controller.moveHistoryUci
-        if (ucis.size < 2) { reviewState = ReviewState.Idle; return }
+        if (ucis.isEmpty()) { reviewState = ReviewState.Idle; return }
         val sans = controller.moveHistorySan
         val variant = controller.variant
         val startFen = controller.startFen

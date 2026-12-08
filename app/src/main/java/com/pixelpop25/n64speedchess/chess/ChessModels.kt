@@ -188,8 +188,9 @@ enum class GameVariant(
         "Bishops vs Knights", "White bishops-only army vs Black knights-only army", "House Rules", "Checkmate",
         "1n1nkn1n/pppppppp/8/8/8/8/PPPPPPPP/1B1BK1B1 w - - 0 1", standardRules = false),
     QUEENS_VS_ROOKS_KNIGHTS(
-        "5 Queens vs Rooks+Knights", "5 queens + pawn row vs 5 rooks, 5 knights, 5 pawns", "House Rules", "Checkmate",
-        "nnnnnk2/ppppp3/8/8/8/8/PPPPP3/QQQQQ2K w - - 0 1", standardRules = false),
+            "5 Queens vs Rooks+Knights", "Five queens and pawns vs four knights, two castling rooks, and a king",
+            "House Rules", "Checkmate",
+            "rnn1knnr/pppppppp/8/8/8/8/PPPPP3/QQQQQ2K w kq - 0 1", standardRules = false),
     SNIPER_BISHOPS(
         "Sniper Bishops", "Bishops capture without moving (fire along diagonals)", "House Rules", "Checkmate",
         STANDARD_FEN, standardRules = false),

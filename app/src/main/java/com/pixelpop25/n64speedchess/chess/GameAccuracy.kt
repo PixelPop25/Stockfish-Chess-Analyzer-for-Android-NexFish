@@ -39,11 +39,11 @@ object GameAccuracy {
     fun classifyCpl(cpl: Int, isSacrifice: Boolean = false): MoveClassification {
         if (isSacrifice && cpl <= 20) return MoveClassification.BRILLIANT
         return when {
-            cpl <= 5 -> MoveClassification.BEST
-            cpl <= 15 -> MoveClassification.EXCELLENT
-            cpl <= 30 -> MoveClassification.GOOD
-            cpl <= 50 -> MoveClassification.INACCURACY
-            cpl <= 100 -> MoveClassification.MISTAKE
+            cpl <= 10 -> MoveClassification.BEST
+            cpl <= 25 -> MoveClassification.EXCELLENT
+            cpl <= 50 -> MoveClassification.GOOD
+            cpl <= 90 -> MoveClassification.INACCURACY
+            cpl <= 180 -> MoveClassification.MISTAKE
             else -> MoveClassification.BLUNDER
         }
     }

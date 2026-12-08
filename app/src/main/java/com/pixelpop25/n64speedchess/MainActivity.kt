@@ -340,7 +340,8 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
                     lastTo = session.lastTo,
                     premove = null,
                     arrows = emptyList(),
-                    interactive = matchState == MatchState.RUNNING && !session.previewing && !session.paused,
+                    interactive = matchState != MatchState.SETUP && matchState != MatchState.OVER &&
+                        !session.previewing && !session.paused,
                     onTap = { r, c -> session.onSquareTap(r, c) },
                     modifier = Modifier.size(boardSize)
                 )
@@ -402,7 +403,34 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
                     when (val r = review) {
                         is ReviewState.Done -> {
                             Spacer(Modifier.height(10.dp))
-                            AccuracyPanel(result = r.result, focus = PieceColor.WHITE, youColor = session.humanColor)
+                            val focus = if (session.vsEngine) session.humanColor else PieceColor.WHITE
+                            AccuracyPanel(
+                                result = r.result,
+                                focus = focus,
+                                youColor = session.humanColor.takeIf { session.vsEngine }
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            GlassCard(Modifier.fillMaxWidth()) {
+                                SectionLabel("COACH SUMMARY")
+                                val summaryColors = if (session.vsEngine) listOf(focus) else PieceColor.entries
+                                summaryColors.forEach { color ->
+                                    Text(
+                                        if (session.vsEngine) "Your game" else if (color == PieceColor.WHITE) "White" else "Black",
+                                        color = colors.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                    r.result.coachSummary(color).forEach { note ->
+                                        Text(
+                                            note,
+                                            color = colors.textSecondary,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                         is ReviewState.Running -> Text("Reviewing… ${r.done}/${r.total}", color = colors.textSecondary, fontSize = 12.sp)
                         is ReviewState.Failed -> Text(r.message, color = colors.danger, fontSize = 12.sp)
@@ -545,55 +573,50 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
         }
         Text(session.statusLine(), color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
 
-            GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
+        Spacer(Modifier.height(12.dp))
+        GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
+            SectionLabel("ENGINE SUGGESTIONS")
+            if (suggestions.isEmpty()) {
+                Text(if (session.thinking) "Thinking…" else "Evaluating…", color = colors.textSecondary, fontSize = 13.sp)
+            } else {
                 Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    SectionLabel("ENGINE SUGGESTIONS")
-                    if (suggestions.isEmpty()) {
-                        Text(if (session.thinking) "Thinking…" else "Evaluating…", color = colors.textSecondary, fontSize = 12.sp)
-                    }
-                }
-                if (suggestions.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        suggestions.take(4).forEachIndexed { index, suggestion ->
-                            Surface(
-                                color = colors.surface,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clickable { session.playSuggestion(suggestion) }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        "${index + 1}",
-                                        color = colors.accent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp
-                                    )
-                                }
+                    suggestions.take(4).forEachIndexed { index, suggestion ->
+                        Surface(
+                            color = colors.surface,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clickable { session.playSuggestion(suggestion) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    "${index + 1}",
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
                             }
                         }
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { session.undo() }) {
-                    Icon(Icons.Default.Undo, contentDescription = null, tint = colors.accent)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Undo", color = colors.accent)
-                }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { session.undo() }) {
+                Icon(Icons.Default.Undo, contentDescription = null, tint = colors.accent)
+                Spacer(Modifier.width(4.dp))
+                Text("Undo", color = colors.accent)
             }
+        }
 
-            androidx.compose.animation.AnimatedVisibility(visible = advancedControlsExpanded) {
-                Column {
+        androidx.compose.animation.AnimatedVisibility(visible = advancedControlsExpanded) {
+            Column {
         // Move list strip
         val sans = session.controller.moveHistorySan
+        val movePositions = session.controller.positionFens()
         if (sans.isNotEmpty()) {
             Row(
                 Modifier
@@ -603,7 +626,9 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 sans.forEachIndexed { i, san ->
-                    val num = if (i % 2 == 0) "${i / 2 + 1}." else ""
+                    val fields = movePositions.getOrNull(i)?.split(' ')
+                    val num = "${fields?.getOrNull(5)?.toIntOrNull() ?: (i / 2 + 1)}" +
+                        if (fields?.getOrNull(1) == "b") "..." else "."
                     Text(
                         "$num$san",
                         color = if (i == sans.lastIndex) colors.accent else colors.textSecondary,
@@ -616,13 +641,12 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
 
         Spacer(Modifier.height(10.dp))
 
-        // 5-button control bar
+        // Board and game controls
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CtrlIcon(Icons.Default.Undo, colors) { session.undo() }
             CtrlIcon(Icons.Default.CallSplit, colors, on = session.branchMode) { session.toggleBranch() }
             Button(
                 onClick = { session.engineMoveNow() },
@@ -664,7 +688,6 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
             }
         }
 
-
         Spacer(Modifier.height(12.dp))
         GlassCard(Modifier.fillMaxWidth()) {
             SectionLabel("ENGINE STRENGTH  ${session.engineElo}")
@@ -692,8 +715,6 @@ private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPictur
                 }
             }
         }
-
-        Spacer(Modifier.height(14.dp))
 
         Spacer(Modifier.height(14.dp))
         SectionLabel("PLAY AS A LEGEND (ENGINE SIDE)")

@@ -19,7 +19,9 @@ object MoveClassifier {
         /** Optional: second-best score before the move (White-POV). Used for GREAT. */
         secondBestCpBefore: Int? = null,
         /** True if the move gave up material that is not trivially regained. */
-        isSacrifice: Boolean = false
+        isSacrifice: Boolean = false,
+        /** Optional mover-side win-percent loss from a full before/after review. */
+        winPercentLoss: Double? = null
     ): Pair<MoveClassification, Int> {
         val cpl = when (mover) {
             PieceColor.WHITE -> (evalCpBefore - evalCpAfter).coerceAtLeast(0)
@@ -54,19 +56,21 @@ object MoveClassifier {
             matchedBest && cpl == 0 && gain >= 30 ->
                 MoveClassification.GREAT
 
-            // Best / Excellent / Good by CPL
-            matchedBest || cpl <= 10 ->
+            matchedBest ->
                 MoveClassification.BEST
-            cpl <= 25 ->
-                MoveClassification.EXCELLENT
-            cpl <= 50 ->
-                MoveClassification.GOOD
-            cpl <= 90 ->
-                MoveClassification.INACCURACY
-            cpl <= 180 ->
-                MoveClassification.MISTAKE
-            else ->
-                MoveClassification.BLUNDER
+            winPercentLoss != null -> when {
+                winPercentLoss <= 0.5 -> MoveClassification.EXCELLENT
+                winPercentLoss <= 2.0 -> MoveClassification.GOOD
+                winPercentLoss <= 5.0 -> MoveClassification.INACCURACY
+                winPercentLoss <= 10.0 -> MoveClassification.MISTAKE
+                else -> MoveClassification.BLUNDER
+            }
+            cpl <= 10 -> MoveClassification.BEST
+            cpl <= 25 -> MoveClassification.EXCELLENT
+            cpl <= 50 -> MoveClassification.GOOD
+            cpl <= 90 -> MoveClassification.INACCURACY
+            cpl <= 180 -> MoveClassification.MISTAKE
+            else -> MoveClassification.BLUNDER
         }
         return classification to cpl
     }
@@ -80,6 +84,10 @@ object MoveClassifier {
         MoveClassification.BLUNDER -> c
         else -> null
     }
+
+    fun matchesUci(first: String?, second: String?): Boolean =
+        !first.isNullOrBlank() && !second.isNullOrBlank() &&
+            normalizeUci(first) == normalizeUci(second)
 
     private fun normalizeUci(uci: String): String =
         uci.trim().lowercase().let { if (it.length >= 5) it.take(5) else it.take(4) }

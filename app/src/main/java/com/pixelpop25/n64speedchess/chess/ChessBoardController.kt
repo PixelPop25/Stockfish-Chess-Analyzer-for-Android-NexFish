@@ -16,6 +16,8 @@ class Move(
     val isEnPassant: Boolean get() = flags and EN_PASSANT != 0
     val isCastle: Boolean get() = flags and CASTLE != 0
     val isDoublePush: Boolean get() = flags and DOUBLE_PUSH != 0
+    val isSniperCapture: Boolean get() = flags and SNIPER_CAPTURE != 0
+    val isCheckersJump: Boolean get() = flags and CHECKERS_JUMP != 0
 
     fun uci(): String {
         val sb = StringBuilder(5)
@@ -24,7 +26,9 @@ class Move(
         return sb.toString()
     }
 
-    fun sameAs(o: Move): Boolean = fr == o.fr && fc == o.fc && tr == o.tr && tc == o.tc && promo == o.promo
+    fun sameAs(o: Move): Boolean =
+        fr == o.fr && fc == o.fc && tr == o.tr && tc == o.tc && promo == o.promo &&
+            (flags and (SNIPER_CAPTURE or CHECKERS_JUMP)) == (o.flags and (SNIPER_CAPTURE or CHECKERS_JUMP))
 
     override fun toString(): String = uci()
 
@@ -33,6 +37,8 @@ class Move(
         const val EN_PASSANT = 2
         const val CASTLE = 4
         const val DOUBLE_PUSH = 8
+        const val SNIPER_CAPTURE = 16
+        const val CHECKERS_JUMP = 32
     }
 }
 
@@ -54,20 +60,45 @@ class MoveInfo(
 
 /** Board-only undo record (restores the squares a move touched). */
 class BoardUndo {
-    private val sq = IntArray(16)
-    private val old = arrayOfNulls<ChessPiece>(16)
+    private val sq = IntArray(64)
+    private val old = arrayOfNulls<ChessPiece>(64)
+    private val oldIds = IntArray(64)
+    private val oldMoveCounts = IntArray(64)
+    private val oldIdlePlies = IntArray(64)
     private var n = 0
 
-    fun save(board: Array<Array<ChessPiece?>>, r: Int, c: Int) {
+    fun save(
+        board: Array<Array<ChessPiece?>>,
+        ids: Array<IntArray>,
+        moveCounts: Array<IntArray>,
+        idlePlies: Array<IntArray>,
+        r: Int,
+        c: Int
+    ) {
         val idx = r * 8 + c
         for (i in 0 until n) if (sq[i] == idx) return
         sq[n] = idx
         old[n] = board[r][c]
+        oldIds[n] = ids[r][c]
+        oldMoveCounts[n] = moveCounts[r][c]
+        oldIdlePlies[n] = idlePlies[r][c]
         n++
     }
 
-    fun restore(board: Array<Array<ChessPiece?>>) {
-        for (i in n - 1 downTo 0) board[sq[i] / 8][sq[i] % 8] = old[i]
+    fun restore(
+        board: Array<Array<ChessPiece?>>,
+        ids: Array<IntArray>,
+        moveCounts: Array<IntArray>,
+        idlePlies: Array<IntArray>
+    ) {
+        for (i in n - 1 downTo 0) {
+            val r = sq[i] / 8
+            val c = sq[i] % 8
+            board[r][c] = old[i]
+            ids[r][c] = oldIds[i]
+            moveCounts[r][c] = oldMoveCounts[i]
+            idlePlies[r][c] = oldIdlePlies[i]
+        }
     }
 }
 
@@ -78,7 +109,9 @@ class FullUndo internal constructor(
     internal val epRow: Int, internal val epCol: Int,
     internal val half: Int, internal val full: Int,
     internal val active: PieceColor,
-    internal val wChecks: Int, internal val bChecks: Int
+    internal val wChecks: Int, internal val bChecks: Int,
+    internal val lastMovedWhiteId: Int, internal val lastMovedBlackId: Int,
+    internal val movesRemainingInTurn: Int
 )
 
 /**
@@ -98,8 +131,17 @@ class ChessBoardController(
 
     /** board[row][col]; row 0 is rank 8, col 0 is file a. */
     val board: Array<Array<ChessPiece?>> = Array(8) { arrayOfNulls<ChessPiece>(8) }
+    private val pieceIds = Array(8) { IntArray(8) }
+    private val pieceMoveCounts = Array(8) { IntArray(8) }
+    private val idlePlies = Array(8) { IntArray(8) }
+    private val lastMovedPieceIds = IntArray(2)
+    private var nextPieceId = 1
     var activeColor: PieceColor = PieceColor.WHITE
         private set
+    var movesRemainingInTurn: Int = 1
+        private set
+    val isAtTurnStart: Boolean
+        get() = variant != GameVariant.DOUBLE_MOVE || movesRemainingInTurn == 2
     var fullMoveNumber: Int = 1
         private set
     var halfMoveClock: Int = 0
@@ -193,6 +235,8 @@ class ChessBoardController(
         val rows = parts[0].split("/")
         if (rows.size != 8) return false
         val tmp = Array(8) { arrayOfNulls<ChessPiece>(8) }
+        val tmpIds = Array(8) { IntArray(8) }
+        var id = 1
         for (r in 0..7) {
             var c = 0
             for (ch in rows[r]) {
@@ -202,14 +246,23 @@ class ChessBoardController(
                     val type = PieceType.fromSymbol(ch) ?: return false
                     if (c > 7) return false
                     tmp[r][c++] = ChessPiece.of(type, if (ch.isUpperCase()) PieceColor.WHITE else PieceColor.BLACK)
+                    tmpIds[r][c - 1] = id++
                 }
                 if (c > 8) return false
             }
             if (c != 8) return false
         }
-        for (r in 0..7) for (c in 0..7) board[r][c] = tmp[r][c]
+        for (r in 0..7) for (c in 0..7) {
+            board[r][c] = tmp[r][c]
+            pieceIds[r][c] = tmpIds[r][c]
+            pieceMoveCounts[r][c] = 0
+            idlePlies[r][c] = 0
+        }
+        nextPieceId = id
+        lastMovedPieceIds.fill(0)
 
         activeColor = if (parts.getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
+        movesRemainingInTurn = if (variant == GameVariant.DOUBLE_MOVE) 2 else 1
         val castling = parts.getOrNull(2) ?: "-"
         whiteCanCastleKingside = 'K' in castling
         whiteCanCastleQueenside = 'Q' in castling
@@ -257,6 +310,15 @@ class ChessBoardController(
         c.whiteChecks = whiteChecks
         c.blackChecks = blackChecks
         c.startFen = startFen
+        for (r in 0..7) for (col in 0..7) {
+            c.pieceIds[r][col] = pieceIds[r][col]
+            c.pieceMoveCounts[r][col] = pieceMoveCounts[r][col]
+            c.idlePlies[r][col] = idlePlies[r][col]
+        }
+        c.lastMovedPieceIds[0] = lastMovedPieceIds[0]
+        c.lastMovedPieceIds[1] = lastMovedPieceIds[1]
+        c.nextPieceId = nextPieceId
+        c.movesRemainingInTurn = movesRemainingInTurn
         return c
     }
 
@@ -283,55 +345,64 @@ class ChessBoardController(
     // ------------------------------------------------------------------ attacks & check
 
     fun isSquareAttacked(r: Int, c: Int, by: PieceColor): Boolean {
-        // Pawns
-        val pr = r + if (by == PieceColor.WHITE) 1 else -1
-        if (pr in 0..7) {
-            if (c > 0) {
-                val p = board[pr][c - 1]
-                if (p != null && p.color == by && p.type == PieceType.PAWN) return true
-            }
-            if (c < 7) {
-                val p = board[pr][c + 1]
-                if (p != null && p.color == by && p.type == PieceType.PAWN) return true
-            }
-        }
-        // Knights
-        for (i in 0 until 8) {
-            val nr = r + KN_DR[i]
-            val nc = c + KN_DC[i]
-            if (nr in 0..7 && nc in 0..7) {
-                val p = board[nr][nc]
-                if (p != null && p.color == by && p.type == PieceType.KNIGHT) return true
-            }
-        }
-        // King
-        for (dr in -1..1) for (dc in -1..1) {
-            if (dr == 0 && dc == 0) continue
-            val nr = r + dr
-            val nc = c + dc
-            if (nr in 0..7 && nc in 0..7) {
-                val p = board[nr][nc]
-                if (p != null && p.color == by && p.type == PieceType.KING) return true
-            }
-        }
-        // Sliders
-        for (i in 0 until 8) {
-            val dr = DIR_DR[i]
-            val dc = DIR_DC[i]
-            val diagonal = i >= 4
-            var nr = r + dr
-            var nc = c + dc
-            while (nr in 0..7 && nc in 0..7) {
-                val p = board[nr][nc]
-                if (p != null) {
-                    if (p.color == by) {
-                        val t = p.type
-                        if (t == PieceType.QUEEN || (diagonal && t == PieceType.BISHOP) || (!diagonal && t == PieceType.ROOK)) return true
-                    }
-                    break
+        fun rayAttacks(fromR: Int, fromC: Int, from: Int, to: Int): Boolean {
+            for (i in from until to) {
+                var nr = fromR + DIR_DR[i]
+                var nc = fromC + DIR_DC[i]
+                while (nr in 0..7 && nc in 0..7) {
+                    if (nr == r && nc == c) return true
+                    if (board[nr][nc] != null) break
+                    nr += DIR_DR[i]
+                    nc += DIR_DC[i]
                 }
-                nr += dr
-                nc += dc
+            }
+            return false
+        }
+
+        for (fromR in 0..7) for (fromC in 0..7) {
+            val piece = board[fromR][fromC] ?: continue
+            if (piece.color != by) continue
+            val dr = r - fromR
+            val dc = c - fromC
+            when (piece.type) {
+                PieceType.PAWN -> when (variant) {
+                    GameVariant.FLEX_PAWNS ->
+                        if ((abs(dr) <= 1 && abs(dc) <= 1) && (dr != 0 || dc != 0)) return true
+                    GameVariant.CHECKERS_PAWNS -> {
+                        val dir = if (by == PieceColor.WHITE) -1 else 1
+                        val landingR = fromR + 2 * dir
+                        val landingC = fromC + 2 * dc
+                        if (dr == dir && abs(dc) == 1 && landingR in 0..7 && landingC in 0..7 &&
+                            board[landingR][landingC] == null
+                        ) {
+                            return true
+                        }
+                    }
+                    else -> {
+                        val dir = if (by == PieceColor.WHITE) -1 else 1
+                        if (dr == dir && abs(dc) == 1) return true
+                    }
+                }
+                PieceType.KNIGHT -> {
+                    if (variant == GameVariant.ROTATED_SLIDERS) {
+                        if (rayAttacks(fromR, fromC, 0, 4)) return true
+                    } else {
+                        val scale = if (variant == GameVariant.LONG_KNIGHTS) 2 else 1
+                        if ((0 until 8).any { dr == KN_DR[it] * scale && dc == KN_DC[it] * scale }) return true
+                    }
+                }
+                PieceType.BISHOP -> {
+                    if (variant == GameVariant.ROTATED_SLIDERS) {
+                        if ((0 until 8).any { dr == KN_DR[it] && dc == KN_DC[it] }) return true
+                    } else if (rayAttacks(fromR, fromC, 4, 8)) return true
+                }
+                PieceType.ROOK -> {
+                    if (variant == GameVariant.ROTATED_SLIDERS) {
+                        if (rayAttacks(fromR, fromC, 4, 8)) return true
+                    } else if (rayAttacks(fromR, fromC, 0, 4)) return true
+                }
+                PieceType.QUEEN -> if (rayAttacks(fromR, fromC, 0, 8)) return true
+                PieceType.KING -> if (maxOf(abs(dr), abs(dc)) == 1) return true
             }
         }
         return false
@@ -344,6 +415,10 @@ class ChessBoardController(
         }
         return null
     }
+
+    fun pieceMoveCountAt(r: Int, c: Int): Int = pieceMoveCounts[r][c]
+
+    fun pieceIdlePliesAt(r: Int, c: Int): Int = idlePlies[r][c]
 
     private fun kingsAdjacent(): Boolean {
         val a = findKing(PieceColor.WHITE) ?: return false
@@ -376,10 +451,55 @@ class ChessBoardController(
         }
     }
 
+    private fun addFlexPawnMove(
+        out: MutableList<Move>,
+        fr: Int,
+        fc: Int,
+        tr: Int,
+        tc: Int,
+        flags: Int,
+        color: PieceColor
+    ) {
+        val penultimate = if (color == PieceColor.WHITE) 1 else 6
+        val last = if (color == PieceColor.WHITE) 0 else 7
+        when (tr) {
+            penultimate -> {
+                out.add(Move(fr, fc, tr, tc, PieceType.BISHOP, flags))
+                out.add(Move(fr, fc, tr, tc, PieceType.KNIGHT, flags))
+            }
+            last -> {
+                out.add(Move(fr, fc, tr, tc, PieceType.QUEEN, flags))
+                out.add(Move(fr, fc, tr, tc, PieceType.ROOK, flags))
+            }
+            else -> out.add(Move(fr, fc, tr, tc, null, flags))
+        }
+    }
+
     /** Pseudo-legal moves for the piece on (r,c), ignoring whose turn it is and king safety. */
     private fun pseudoMovesFrom(r: Int, c: Int, out: MutableList<Move>) {
         val piece = board[r][c] ?: return
         val color = piece.color
+        if (variant == GameVariant.FLEX_PAWNS && piece.type == PieceType.PAWN) {
+            for (dr in -1..1) for (dc in -1..1) {
+                if (dr == 0 && dc == 0) continue
+                val nr = r + dr
+                val nc = c + dc
+                if (nr !in 0..7 || nc !in 0..7) continue
+                val target = board[nr][nc]
+                if (target == null) addFlexPawnMove(out, r, c, nr, nc, 0, color)
+                else if (target.color != color && (target.type != PieceType.KING || variant == GameVariant.ANTICHESS)) {
+                    addFlexPawnMove(out, r, c, nr, nc, Move.CAPTURE, color)
+                }
+            }
+            val dir = if (color == PieceColor.WHITE) -1 else 1
+            val startRow = if (color == PieceColor.WHITE) 6 else 1
+            val one = r + dir
+            val two = r + 2 * dir
+            if (r == startRow && two in 0..7 && board[one][c] == null && board[two][c] == null) {
+                addFlexPawnMove(out, r, c, two, c, Move.DOUBLE_PUSH, color)
+            }
+            return
+        }
         when (piece.type) {
             PieceType.PAWN -> {
                 val dir = if (color == PieceColor.WHITE) -1 else 1
@@ -402,7 +522,9 @@ class ChessBoardController(
                     if (nc !in 0..7) continue
                     val t = board[nr][nc]
                     if (t != null) {
-                        if (t.color != color) addPawnMove(out, r, c, nr, nc, Move.CAPTURE, color)
+                        if (t.color != color && (t.type != PieceType.KING || variant == GameVariant.ANTICHESS)) {
+                            addPawnMove(out, r, c, nr, nc, Move.CAPTURE, color)
+                        }
                     } else if (color == activeColor && nr == epRow && nc == epCol) {
                         val victim = board[r][nc]
                         if (victim != null && victim.type == PieceType.PAWN && victim.color != color) {
@@ -418,26 +540,19 @@ class ChessBoardController(
                         val nr = r + fdir; val nc = c + dc
                         if (nr !in 0..7 || nc !in 0..7) continue
                         if (board[nr][nc] == null) addPawnMove(out, r, c, nr, nc, 0, color)
-                        else if (board[nr][nc]!!.color != color) {
+                        else if (board[nr][nc]!!.color != color &&
+                            (board[nr][nc]!!.type != PieceType.KING || variant == GameVariant.ANTICHESS)
+                        ) {
                             val jr = nr + fdir; val jc = nc + dc
                             if (jr in 0..7 && jc in 0..7 && board[jr][jc] == null)
-                                addPawnMove(out, r, c, jr, jc, Move.CAPTURE, color)
+                                addPawnMove(out, r, c, jr, jc, Move.CAPTURE or Move.CHECKERS_JUMP, color)
                         }
                     }
                 }
-                if (variant == GameVariant.FLEX_PAWNS || variant == GameVariant.NO_REPEAT_PIECE) {
-                    // horizontal + backward quiet steps
-                    for (dr in intArrayOf(-1, 0, 1)) for (dc in intArrayOf(-1, 0, 1)) {
-                        if (dr == 0 && dc == 0) continue
-                        if (variant == GameVariant.NO_REPEAT_PIECE && dr != 0 && dc == 0) continue // sideways only extra
-                        if (variant == GameVariant.FLEX_PAWNS) {
-                            val nr = r + dr; val nc = c + dc
-                            if (nr !in 0..7 || nc !in 0..7) continue
-                            if (board[nr][nc] == null) out.add(Move(r, c, nr, nc))
-                        } else if (dc != 0 && dr == 0) {
-                            val nc = c + dc
-                            if (nc in 0..7 && board[r][nc] == null) out.add(Move(r, c, r, nc))
-                        }
+                if (variant == GameVariant.NO_REPEAT_PIECE) {
+                    for (dc in intArrayOf(-1, 1)) {
+                        val nc = c + dc
+                        if (nc in 0..7 && board[r][nc] == null) out.add(Move(r, c, r, nc))
                     }
                 }
             }
@@ -454,7 +569,8 @@ class ChessBoardController(
                         if (nr !in 0..7 || nc !in 0..7) continue
                         val t = board[nr][nc]
                         if (t == null) out.add(Move(r, c, nr, nc))
-                        else if (t.color != color) out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                        else if (t.color != color && (t.type != PieceType.KING || variant == GameVariant.ANTICHESS))
+                            out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
                     }
                 }
             }
@@ -466,7 +582,7 @@ class ChessBoardController(
                     if (nr !in 0..7 || nc !in 0..7) continue
                     val t = board[nr][nc]
                     if (t == null) out.add(Move(r, c, nr, nc))
-                    else if (t.color != color && variant != GameVariant.ATOMIC) {
+                    else if (t.color != color && (t.type != PieceType.KING || variant == GameVariant.ANTICHESS)) {
                         out.add(Move(r, c, nr, nc, null, Move.CAPTURE)) // in Atomic a king can never capture
                     }
                 }
@@ -480,7 +596,26 @@ class ChessBoardController(
                         if (nr !in 0..7 || nc !in 0..7) continue
                         val t = board[nr][nc]
                         if (t == null) out.add(Move(r, c, nr, nc))
-                        else if (t.color != color) out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                        else if (t.color != color && (t.type != PieceType.KING || variant == GameVariant.ANTICHESS))
+                            out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                    }
+                } else if (variant == GameVariant.SNIPER_BISHOPS) {
+                    slide(r, c, color, 4, 8, out, allowCaptures = false)
+                    for (i in 4 until 8) {
+                        var nr = r + DIR_DR[i]
+                        var nc = c + DIR_DC[i]
+                        while (nr in 0..7 && nc in 0..7 && board[nr][nc] == null) {
+                            nr += DIR_DR[i]
+                            nc += DIR_DC[i]
+                        }
+                        if (nr in 0..7 && nc in 0..7) {
+                            val target = board[nr][nc]
+                            if (target != null && target.color != color &&
+                                (target.type != PieceType.KING || variant == GameVariant.ANTICHESS)
+                            ) {
+                                out.add(Move(r, c, nr, nc, null, Move.CAPTURE or Move.SNIPER_CAPTURE))
+                            }
+                        }
                     }
                 } else slide(r, c, color, 4, 8, out)
             }
@@ -494,7 +629,15 @@ class ChessBoardController(
         }
     }
 
-    private fun slide(r: Int, c: Int, color: PieceColor, from: Int, to: Int, out: MutableList<Move>) {
+    private fun slide(
+        r: Int,
+        c: Int,
+        color: PieceColor,
+        from: Int,
+        to: Int,
+        out: MutableList<Move>,
+        allowCaptures: Boolean = true
+    ) {
         for (i in from until to) {
             val dr = DIR_DR[i]
             val dc = DIR_DC[i]
@@ -505,7 +648,11 @@ class ChessBoardController(
                 if (t == null) {
                     out.add(Move(r, c, nr, nc))
                 } else {
-                    if (t.color != color) out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                    if (allowCaptures && t.color != color &&
+                        (t.type != PieceType.KING || variant == GameVariant.ANTICHESS)
+                    ) {
+                        out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                    }
                     break
                 }
                 nr += dr
@@ -535,54 +682,97 @@ class ChessBoardController(
         val out = ArrayList<Move>(48)
         for (r in 0..7) for (c in 0..7) {
             val p = board[r][c]
-            if (p != null && p.color == color) pseudoMovesFrom(r, c, out)
+            if (p != null && p.color == color &&
+                (variant != GameVariant.NO_REPEAT_PIECE || p.type == PieceType.KING ||
+                    pieceIds[r][c] != lastMovedPieceIds[color.ordinal])
+            ) {
+                pseudoMovesFrom(r, c, out)
+            }
         }
         return out
     }
 
     /** Pseudo-legal destination squares for a piece (used to validate pre-moves). */
     fun pseudoTargets(r: Int, c: Int): List<Sq> {
+        val piece = board[r][c]
+        if (variant == GameVariant.NO_REPEAT_PIECE && piece?.type != PieceType.KING &&
+            pieceIds[r][c] == lastMovedPieceIds[activeColor.ordinal]
+        ) return emptyList()
         val out = ArrayList<Move>()
         pseudoMovesFrom(r, c, out)
         return out.map { it.tr to it.tc }.distinct()
     }
 
-    /** Applies the board changes of [m] (movement, en passant, castling rook, promotion, explosions). */
+    private fun saveSquare(u: BoardUndo, r: Int, c: Int) =
+        u.save(board, pieceIds, pieceMoveCounts, idlePlies, r, c)
+
+    private fun clearSquare(r: Int, c: Int) {
+        board[r][c] = null
+        pieceIds[r][c] = 0
+        pieceMoveCounts[r][c] = 0
+        idlePlies[r][c] = 0
+    }
+
+    /** Applies the board changes of [m] (movement, special captures, castling, promotion, explosions). */
     private fun applyRaw(m: Move, u: BoardUndo) {
         val piece = board[m.fr][m.fc] ?: return
-        u.save(board, m.fr, m.fc)
-        u.save(board, m.tr, m.tc)
-        val capturedType = board[m.tr][m.tc]?.type
-        board[m.fr][m.fc] = null
-        var capture = board[m.tr][m.tc] != null
-        if (m.isEnPassant) {
-            u.save(board, m.fr, m.tc)
-            board[m.fr][m.tc] = null
-            capture = true
+        saveSquare(u, m.fr, m.fc)
+        saveSquare(u, m.tr, m.tc)
+        val jumpedR = (m.fr + m.tr) / 2
+        val jumpedC = (m.fc + m.tc) / 2
+        val capturedType = when {
+            m.isCheckersJump -> board[jumpedR][jumpedC]?.type
+            m.isEnPassant -> PieceType.PAWN
+            else -> board[m.tr][m.tc]?.type
         }
-        if (m.isCastle) {
-            if (m.tc == 6) {
-                u.save(board, m.fr, 7); u.save(board, m.fr, 5)
-                board[m.fr][5] = board[m.fr][7]
-                board[m.fr][7] = null
-            } else {
-                u.save(board, m.fr, 0); u.save(board, m.fr, 3)
-                board[m.fr][3] = board[m.fr][0]
-                board[m.fr][0] = null
+        val capture = m.isCapture || board[m.tr][m.tc] != null
+
+        if (m.isSniperCapture) {
+            clearSquare(m.tr, m.tc)
+        } else {
+            val movingId = pieceIds[m.fr][m.fc]
+            val movingCount = pieceMoveCounts[m.fr][m.fc]
+            val movingIdle = idlePlies[m.fr][m.fc]
+            clearSquare(m.fr, m.fc)
+
+            if (m.isCheckersJump) {
+                saveSquare(u, jumpedR, jumpedC)
+                clearSquare(jumpedR, jumpedC)
             }
-        }
-        var landed = if (m.promo != null) ChessPiece.of(m.promo, piece.color) else piece
-        if (capture && capturedType != null && capturedType != PieceType.KING) {
-            if (variant == GameVariant.CAPTURE_TRANSFORM) {
-                landed = ChessPiece.of(capturedType, piece.color)
-            } else if (variant == GameVariant.PAWN_CAPTURE_TRANSFORM && piece.type == PieceType.PAWN) {
-                landed = ChessPiece.of(capturedType, piece.color)
+            if (m.isEnPassant) {
+                saveSquare(u, m.fr, m.tc)
+                clearSquare(m.fr, m.tc)
             }
+            if (m.isCastle) {
+                val rookFrom = if (m.tc == 6) 7 else 0
+                val rookTo = if (m.tc == 6) 5 else 3
+                saveSquare(u, m.fr, rookFrom)
+                saveSquare(u, m.fr, rookTo)
+                board[m.fr][rookTo] = board[m.fr][rookFrom]
+                pieceIds[m.fr][rookTo] = pieceIds[m.fr][rookFrom]
+                pieceMoveCounts[m.fr][rookTo] = pieceMoveCounts[m.fr][rookFrom]
+                idlePlies[m.fr][rookTo] = idlePlies[m.fr][rookFrom]
+                clearSquare(m.fr, rookFrom)
+            }
+
+            var landed = if (m.promo != null) ChessPiece.of(m.promo, piece.color) else piece
+            if (capture && capturedType != null && capturedType != PieceType.KING) {
+                if (variant == GameVariant.CAPTURE_TRANSFORM) {
+                    landed = ChessPiece.of(capturedType, piece.color)
+                } else if (variant == GameVariant.PAWN_CAPTURE_TRANSFORM && piece.type == PieceType.PAWN) {
+                    landed = ChessPiece.of(capturedType, piece.color)
+                }
+            }
+            board[m.tr][m.tc] = landed
+            pieceIds[m.tr][m.tc] = movingId
+            pieceMoveCounts[m.tr][m.tc] = movingCount
+            idlePlies[m.tr][m.tc] = movingIdle
         }
-        board[m.tr][m.tc] = landed
         if (capture) {
             if (variant == GameVariant.ATOMIC) explode(m.tr, m.tc, u, false)
-            else if (variant == GameVariant.NUCLEAR_BISHOPS && piece.type == PieceType.BISHOP) explode(m.tr, m.tc, u, true)
+            else if (variant == GameVariant.NUCLEAR_BISHOPS && piece.type == PieceType.BISHOP) {
+                explode(m.tr, m.tc, u, true)
+            }
         }
     }
 
@@ -595,8 +785,8 @@ class ChessBoardController(
             if (dr != 0 || dc != 0) {
                 if (!includePawns && p.type == PieceType.PAWN) continue
             }
-            u.save(board, nr, nc)
-            board[nr][nc] = null
+            saveSquare(u, nr, nc)
+            clearSquare(nr, nc)
         }
     }
 
@@ -624,15 +814,22 @@ class ChessBoardController(
 
     /** All legal moves for [color], regardless of game-over state. */
     fun generateLegal(color: PieceColor = activeColor): ArrayList<Move> {
+        val originalActive = activeColor
+        val originalRemaining = movesRemainingInTurn
+        if (color != activeColor) {
+            activeColor = color
+            if (variant == GameVariant.DOUBLE_MOVE) movesRemainingInTurn = 2
+        }
         val pseudo = pseudoMoves(color)
         val legal = ArrayList<Move>(pseudo.size)
         for (m in pseudo) {
-            val uu = BoardUndo()
-            applyRaw(m, uu)
+            val undo = doMove(m)
             val ok = isSafeAfterMove(color)
-            uu.restore(board)
+            undoDo(undo)
             if (ok) legal.add(m)
         }
+        activeColor = originalActive
+        movesRemainingInTurn = originalRemaining
         if (variant == GameVariant.ANTICHESS || variant == GameVariant.MANDATORY_CAPTURE || variant == GameVariant.FORCE_CAPTURE) {
             if (legal.any { it.isCapture }) legal.removeAll { !it.isCapture }
         }
@@ -670,11 +867,47 @@ class ChessBoardController(
         val undo = FullUndo(
             bu,
             whiteCanCastleKingside, whiteCanCastleQueenside, blackCanCastleKingside, blackCanCastleQueenside,
-            epRow, epCol, halfMoveClock, fullMoveNumber, activeColor, whiteChecks, blackChecks
+            epRow, epCol, halfMoveClock, fullMoveNumber, activeColor, whiteChecks, blackChecks,
+            lastMovedPieceIds[0], lastMovedPieceIds[1], movesRemainingInTurn
         )
         val mover = activeColor
         val moving = board[m.fr][m.fc]
+        val movingId = pieceIds[m.fr][m.fc]
+        val rookFrom = if (m.isCastle && m.tc == 6) 7 else 0
+        val rookId = if (m.isCastle) pieceIds[m.fr][rookFrom] else 0
         applyRaw(m, bu)
+        if (variant == GameVariant.NO_REPEAT_PIECE && !m.isSniperCapture) {
+            lastMovedPieceIds[mover.ordinal] = movingId
+        }
+        when (variant) {
+            GameVariant.FIVE_MOVE_LIFE -> {
+                if (moving?.type != PieceType.KING && !m.isSniperCapture &&
+                    pieceIds[m.tr][m.tc] == movingId
+                ) {
+                    pieceMoveCounts[m.tr][m.tc]++
+                    if (pieceMoveCounts[m.tr][m.tc] >= 5) clearSquare(m.tr, m.tc)
+                }
+                if (m.isCastle && rookId != 0) {
+                    val rookTo = if (m.tc == 6) 5 else 3
+                    if (board[m.fr][rookTo] != null) {
+                        pieceMoveCounts[m.fr][rookTo]++
+                        if (pieceMoveCounts[m.fr][rookTo] >= 5) clearSquare(m.fr, rookTo)
+                    }
+                }
+            }
+            GameVariant.IDLE_VANISH -> {
+                for (r in 0..7) for (c in 0..7) {
+                    val p = board[r][c] ?: continue
+                    if (p.type == PieceType.KING) continue
+                    saveSquare(bu, r, c)
+                    val moved = pieceIds[r][c] == movingId ||
+                        (m.isCastle && pieceIds[r][c] == rookId)
+                    idlePlies[r][c] = if (moved) 0 else idlePlies[r][c] + 1
+                    if (idlePlies[r][c] >= 5) clearSquare(r, c)
+                }
+            }
+            else -> {}
+        }
         normalizeCastlingRights()
         if (m.isDoublePush) {
             epRow = (m.fr + m.tr) / 2
@@ -684,22 +917,34 @@ class ChessBoardController(
             epCol = -1
         }
         if (m.isCapture || moving?.type == PieceType.PAWN) halfMoveClock = 0 else halfMoveClock++
-        if (mover == PieceColor.BLACK) fullMoveNumber++
-        activeColor = mover.opposite
-        if (variant == GameVariant.THREE_CHECK && inCheck(activeColor)) {
+        if (variant == GameVariant.DOUBLE_MOVE) {
+            movesRemainingInTurn--
+            if (movesRemainingInTurn == 0) {
+                movesRemainingInTurn = 2
+                activeColor = mover.opposite
+                if (mover == PieceColor.BLACK) fullMoveNumber++
+            }
+        } else {
+            activeColor = mover.opposite
+            if (mover == PieceColor.BLACK) fullMoveNumber++
+        }
+        if (variant == GameVariant.THREE_CHECK && inCheck(mover.opposite)) {
             if (mover == PieceColor.WHITE) whiteChecks++ else blackChecks++
         }
         return undo
     }
 
     fun undoDo(u: FullUndo) {
-        u.board.restore(board)
+        u.board.restore(board, pieceIds, pieceMoveCounts, idlePlies)
         whiteCanCastleKingside = u.wK; whiteCanCastleQueenside = u.wQ
         blackCanCastleKingside = u.bK; blackCanCastleQueenside = u.bQ
         epRow = u.epRow; epCol = u.epCol
         halfMoveClock = u.half; fullMoveNumber = u.full
         activeColor = u.active
         whiteChecks = u.wChecks; blackChecks = u.bChecks
+        lastMovedPieceIds[0] = u.lastMovedWhiteId
+        lastMovedPieceIds[1] = u.lastMovedBlackId
+        movesRemainingInTurn = u.movesRemainingInTurn
     }
 
     // ------------------------------------------------------------------ playing moves
@@ -739,15 +984,16 @@ class ChessBoardController(
         val undo = doMove(m)
         keys.add(positionKey())
         refreshStatus()
+        val givesCheck = inCheck(mover.opposite)
         val suffix = when {
             isCheckmate -> "#"
-            isInCheck -> "+"
+            givesCheck -> "+"
             else -> ""
         }
         val san = san0 + suffix
         val uci = m.uci()
         history.add(HistEntry(m, uci, san, fenBefore, undo))
-        lastMoveInfo = MoveInfo(m, uci, san, mover, capture, isInCheck, isGameOver)
+        lastMoveInfo = MoveInfo(m, uci, san, mover, capture, givesCheck, isGameOver)
         return uci
     }
 
@@ -807,11 +1053,11 @@ class ChessBoardController(
         }
         if (m.isCapture) sb.append('x')
         sb.append('a' + m.tc).append('1' + (7 - m.tr))
-        if (m.promo != null) sb.append('=').append(m.promo.symbol)
+        if (m.promo != null && m.promo != PieceType.PAWN) sb.append('=').append(m.promo.symbol)
         return sb.toString()
     }
 
-    private val sanRegex = Regex("^([KQRBN])?([a-h])?([1-8])?([a-h][1-8])(?:=?([QRBNKqrbnk]))?$")
+    private val sanRegex = Regex("^([KQRBN])?([a-h])?([1-8])?([a-h][1-8])(?:=?([QRBNKPqrbnkp]))?$")
 
     /** Finds the legal move a SAN token (any common spelling) refers to; null if none / ambiguous. */
     fun findMoveBySan(san: String): Move? {
@@ -837,7 +1083,7 @@ class ChessBoardController(
                 (hintFile == null || it.fc == hintFile) && (hintRank == null || it.fr == hintRank)
         }
         if (cands.any { it.promo != null }) {
-            val want = promo ?: PieceType.QUEEN
+            val want = promo ?: if (variant == GameVariant.FLEX_PAWNS) PieceType.PAWN else PieceType.QUEEN
             cands = cands.filter { it.promo == want }
         }
         return if (cands.size == 1) cands[0] else null
@@ -902,6 +1148,7 @@ class ChessBoardController(
             }
             GameVariant.HORDE -> {
                 if (countPieces(PieceColor.WHITE) == 0) return win(PieceColor.BLACK, "Black captured the whole horde")
+                if (bk == null && wk != null) return win(PieceColor.WHITE, "Black has no king")
             }
             GameVariant.ANTICHESS -> {
                 if (countPieces(activeColor) == 0) return win(activeColor, "${colName(activeColor)} lost every piece")
@@ -909,6 +1156,11 @@ class ChessBoardController(
                 return drawRules()
             }
             else -> {}
+        }
+
+        if (variant != GameVariant.ANTICHESS && variant != GameVariant.HORDE) {
+            if (wk == null && bk != null) return win(PieceColor.BLACK, "White has no king")
+            if (bk == null && wk != null) return win(PieceColor.WHITE, "Black has no king")
         }
 
         if (noMoves) {
@@ -1011,10 +1263,33 @@ class ChessBoardController(
     fun toFen(): String =
         "${boardPart()} ${if (activeColor == PieceColor.WHITE) 'w' else 'b'} ${castlingField()} ${epField()} $halfMoveClock $fullMoveNumber"
 
+    private fun squareForPieceId(id: Int): Int {
+        if (id == 0) return -1
+        for (r in 0..7) for (c in 0..7) if (pieceIds[r][c] == id) return r * 8 + c
+        return -1
+    }
+
     /** Position identity (no move clocks): the cache / repetition key. */
     fun positionKey(): String {
         val base = "${boardPart()} ${if (activeColor == PieceColor.WHITE) 'w' else 'b'} ${castlingField()} ${epField()}"
-        return if (variant == GameVariant.THREE_CHECK) "$base $whiteChecks$blackChecks" else base
+        val state = when (variant) {
+            GameVariant.THREE_CHECK -> "checks:$whiteChecks,$blackChecks"
+            GameVariant.FIVE_MOVE_LIFE -> buildString {
+                for (r in 0..7) for (c in 0..7) {
+                    if (board[r][c] != null) append(pieceMoveCounts[r][c])
+                }
+            }
+            GameVariant.IDLE_VANISH -> buildString {
+                for (r in 0..7) for (c in 0..7) {
+                    if (board[r][c] != null) append(idlePlies[r][c])
+                }
+            }
+            GameVariant.NO_REPEAT_PIECE ->
+                "last:${squareForPieceId(lastMovedPieceIds[0])},${squareForPieceId(lastMovedPieceIds[1])}"
+            GameVariant.DOUBLE_MOVE -> "remaining:$movesRemainingInTurn"
+            else -> ""
+        }
+        return if (state.isEmpty()) base else "$base $state"
     }
 
     companion object {

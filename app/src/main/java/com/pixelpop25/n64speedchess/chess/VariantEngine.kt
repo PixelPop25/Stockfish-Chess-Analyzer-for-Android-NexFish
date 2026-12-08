@@ -9,19 +9,8 @@ import kotlin.random.Random
  * Stockfish (UCI) is **not** used here: a FIDE engine would propose illegal moves
  * under house rules. Each mode gets a profile: depth budget, eval tilt, and notes.
  *
- * ## Critique (logical risks)
- * - **Sniper Bishops**: still incomplete in the rules engine (no fire-without-move generator yet);
- *   search only explores ordinary bishop moves → underestimates sniper tactics.
- * - **Five-Move Life / Idle Vanish**: no piece-age clocks in the board model yet → engine
- *   cannot plan forced vanishes; play is still normal chess search on a static army.
- * - **Double Move**: turn protocol is not split into half-moves → engine plays one move/turn.
- * - **Capture / Pawn Transform**: rules are applied on makeMove; search sees transformed
- *   material correctly after doMove — OK.
- * - **Long Knights / Rotated / Checkers / Flex / Force Capture**: movement is in
- *   [ChessBoardController.generateLegal]; search is sound relative to those generators.
- * - **Material eval** is still standard piece values — transforms and rotated pieces can
- *   mis-value “a knight that moves like a rook”. Acceptable for club-level play.
- * - Horizon: depth 7–10 is strong club / low master; intentional for on-device battery.
+ * The controller is the source of truth for variant state, move legality, and terminal results.
+ * Search carries move-age, idle, no-repeat, and multi-action turn state through make/undo.
  */
 object VariantEngine {
 
@@ -52,15 +41,15 @@ object VariantEngine {
         GameVariant.CAPTURE_TRANSFORM, GameVariant.PAWN_CAPTURE_TRANSFORM ->
             Profile("Transform", 8, 2_200, "Material type changes on capture")
         GameVariant.FLEX_PAWNS, GameVariant.NO_REPEAT_PIECE ->
-            Profile("Flex", 7, 2_000, "Extra pawn geometry; no-repeat incomplete")
+            Profile("Flex", 7, 2_000, "Variant pawn geometry and no-repeat piece state")
         GameVariant.BISHOPS_VS_KNIGHTS, GameVariant.QUEENS_VS_ROOKS_KNIGHTS, GameVariant.HORDE, GameVariant.PAWN_STORM ->
             Profile("Army", 8, 2_100, "Asymmetric FEN; standard search")
         GameVariant.SNIPER_BISHOPS ->
-            Profile("Sniper (partial)", 7, 1_800, "CRITICAL GAP: no sniper generator yet")
+            Profile("Sniper", 7, 1_900, "Ranged bishop captures with king-safety filtering")
         GameVariant.FIVE_MOVE_LIFE, GameVariant.IDLE_VANISH ->
-            Profile("Decay (partial)", 7, 1_800, "CRITICAL GAP: no move-age clocks")
+            Profile("Decay", 7, 1_900, "Piece life and idle clocks are part of search state")
         GameVariant.DOUBLE_MOVE ->
-            Profile("DoubleTurn (partial)", 7, 1_800, "CRITICAL GAP: single move per turn still")
+            Profile("DoubleTurn", 7, 1_900, "Search handles both actions before changing sides")
         else ->
             Profile("GenericVariant", 8, 2_000, "Uses board legality as source of truth")
     }

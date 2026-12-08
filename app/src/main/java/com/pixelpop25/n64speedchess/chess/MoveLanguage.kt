@@ -40,6 +40,7 @@ object MoveLanguage {
 
         val base = when {
             m.isCastle -> if (m.tc > m.fc) "Castles kingside" else "Castles queenside"
+            m.isSniperCapture -> "${pieceName(mover.type)} snipes $dest without moving"
             m.isCapture && m.isEnPassant -> "Pawn takes $dest en passant"
             m.isCapture -> "${pieceName(mover.type)} takes $dest"
             else -> "${pieceName(mover.type)} to $dest"
@@ -82,16 +83,15 @@ object MoveLanguage {
 
     /** Move-number-prefixed text such as "12. Nf3 Nc6 13. d4". */
     fun numberedLine(controller: ChessBoardController, ucis: List<String>, maxPlies: Int = 10): String {
-        val sans = sanLine(controller, ucis, maxPlies)
+        val probe = controller.copyForSearch()
         val sb = StringBuilder()
-        var num = controller.fullMoveNumber
-        var white = controller.activeColor == PieceColor.WHITE
-        for ((i, s) in sans.withIndex()) {
-            if (white) sb.append(num).append(". ")
-            else if (i == 0) sb.append(num).append("... ")
-            sb.append(s).append(' ')
-            if (!white) num++
-            white = !white
+        for (uci in ucis.take(maxPlies)) {
+            val color = probe.activeColor
+            val number = probe.fullMoveNumber
+            if (!probe.applyUciMove(uci)) break
+            if (color == PieceColor.WHITE) sb.append(number).append(". ")
+            else sb.append(number).append("... ")
+            sb.append(probe.moveHistorySan.last()).append(' ')
         }
         return sb.toString().trim()
     }
