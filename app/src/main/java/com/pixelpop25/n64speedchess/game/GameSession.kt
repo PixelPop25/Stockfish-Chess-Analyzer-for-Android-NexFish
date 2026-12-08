@@ -728,11 +728,12 @@ class GameSession(
 
     fun undo() {
         if (previewing) stopPreview()
-        if (matchState == MatchState.SETUP || matchState == MatchState.OVER) return
+        val undoingTerminalMatch = matchState == MatchState.OVER && controller.isGameOver
+        if (matchState == MatchState.SETUP || (matchState == MatchState.OVER && !undoingTerminalMatch)) return
         engineJob?.cancel(); thinking = false
         premove = null
         var n = 0
-        if (matchState == MatchState.RUNNING && !branchMode) {
+        if ((matchState == MatchState.RUNNING || undoingTerminalMatch) && !branchMode) {
             // take back until it is the human's turn again
             while (controller.canUndo() && (controller.activeColor != humanColor || n == 0)) {
                 if (!controller.undoMove()) break
@@ -741,6 +742,14 @@ class GameSession(
             }
         } else if (controller.canUndo()) { controller.undoMove(); n = 1 }
         if (n == 0) return
+        if (undoingTerminalMatch) {
+            matchState = MatchState.RUNNING
+            gameEnd = null
+            gameEndHidden = false
+            reviewJob?.cancel()
+            reviewState = ReviewState.Idle
+            lastTickNs = System.nanoTime()
+        }
         lastFrom = null; lastTo = null
         selected = null; targets = emptyList()
         currentMoveClass = null

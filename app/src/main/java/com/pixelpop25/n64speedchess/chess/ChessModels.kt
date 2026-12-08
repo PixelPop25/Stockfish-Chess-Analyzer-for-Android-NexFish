@@ -180,7 +180,7 @@ enum class GameVariant(
     QUEEN_VS_TWO_ROOKS("Queen vs Two Rooks", "Classic imbalance start", "Chaos Armies", "Checkmate",
         "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1"),
     THREE_KNIGHTS_VS_TWO_BISHOPS("3N vs 2B", "Knight army vs bishop pair", "Chaos Armies", "Checkmate",
-        "4k3/8/8/2b1b3/8/2N1N1N1/8/4K3 w - - 0 1");
+        "4k3/8/8/2b1b3/8/2N1N1N1/8/4K3 w - - 0 1"),
 
 
     // ---- House Rules (custom movement / capture — built-in engine only; Stockfish stays on FIDE) ----
@@ -228,9 +228,9 @@ enum class GameVariant(
         STANDARD_FEN, standardRules = false),
     DOUBLE_MOVE(
         "Double Move", "Two moves per turn (king still FIDE-safe)", "House Rules", "Checkmate",
-        STANDARD_FEN, standardRules = false),
+        STANDARD_FEN, standardRules = false);
 
-        companion object {
+    companion object {
         fun byCategory(): Map<String, List<GameVariant>> = entries.groupBy { it.category }
     }
 }

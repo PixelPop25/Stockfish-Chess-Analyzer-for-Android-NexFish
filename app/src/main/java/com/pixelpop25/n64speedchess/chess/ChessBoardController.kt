@@ -410,8 +410,6 @@ class ChessBoardController(
                         }
                     }
                 }
-            }
-
                 // House rules: checkers / flex / sideways pawns
                 if (variant == GameVariant.CHECKERS_PAWNS) {
                     out.removeAll { it.fr == r && it.fc == c }
@@ -442,6 +440,7 @@ class ChessBoardController(
                         }
                     }
                 }
+            }
 
             PieceType.KNIGHT -> {
                 if (variant == GameVariant.ROTATED_SLIDERS) {

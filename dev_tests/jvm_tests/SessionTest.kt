@@ -76,6 +76,21 @@ fun main() = runBlocking {
     if (r2 is ReviewState.Done) println("   fool's mate accuracy W=${"%.1f".format(r2.result.whiteAccuracy)} B=${"%.1f".format(r2.result.blackAccuracy)} ${r2.result.moves.map { it.classification.label }}")
     expect("fool's mate review: white < black accuracy", done2 && (r2 as ReviewState.Done).result.whiteAccuracy < r2.result.blackAccuracy)
 
+    // Undoing a checkmating move in a live match must reopen play and restore the human's turn.
+    s.changeVsEngine(true)
+    s.colorChoice = ColorChoice.WHITE
+    s.controller.tryLoadFen("k7/8/1QK5/8/8/8/8/8 w - - 0 1")
+    s.startMatch()
+    s.onSquareTap(sq("b6").first, sq("b6").second)
+    s.onSquareTap(sq("b7").first, sq("b7").second)
+    expect("checkmate ends live match", s.controller.isCheckmate && s.matchState == MatchState.OVER)
+    s.undo()
+    expect(
+        "undo reopens checkmated match",
+        s.matchState == MatchState.RUNNING && s.gameEnd == null && !s.controller.isGameOver &&
+            s.controller.activeColor == PieceColor.WHITE && s.controller.legalMoves().isNotEmpty()
+    )
+
     // branch mode
     s.newGame(GameVariant.STANDARD)
     mv("e2","e4"); mv("e7","e5")
