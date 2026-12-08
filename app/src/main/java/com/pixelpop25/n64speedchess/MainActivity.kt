@@ -678,6 +678,8 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         }
     }
 }
+    }
+}
 
 @Composable
 private fun CtrlIcon(
