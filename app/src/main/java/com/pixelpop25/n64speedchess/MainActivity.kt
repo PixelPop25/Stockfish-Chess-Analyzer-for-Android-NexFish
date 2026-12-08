@@ -1,6 +1,11 @@
 package com.pixelpop25.n64speedchess
 
 import android.os.Bundle
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
+import android.os.Build
+import android.util.Rational
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -35,20 +40,26 @@ import com.pixelpop25.n64speedchess.engine.EngineMode
 import com.pixelpop25.n64speedchess.game.*
 import com.pixelpop25.n64speedchess.ui.components.*
 import com.pixelpop25.n64speedchess.ui.theme.*
-import com.pixelpop25.n64speedchess.vision.BoardImageParser
-import com.pixelpop25.n64speedchess.vision.Raster
-import com.pixelpop25.n64speedchess.vision.TemplateSet
-import android.graphics.BitmapFactory
+import com.pixelpop25.n64speedchess.ui.theme.BoardTheme
 import android.net.Uri
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    /** True while a live match is running on the Play tab — used for auto-PiP on Home. */
+    val gameRunning = AtomicBoolean(false)
+
+    /** Compose-observable PiP flag so the UI can drop chrome. */
+    private val _inPip = mutableStateOf(false)
+    val inPip: State<Boolean> get() = _inPip
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val db = AppDatabase.getDatabase(applicationContext)
         val engine = EngineManager(applicationContext, db.analysisDao())
         val feedback = Feedback(applicationContext)
+        com.pixelpop25.n64speedchess.chess.LegendMoveBook.ensureLoaded(applicationContext)
         setContent {
             val prefs = getSharedPreferences("nexfish_prefs", android.content.Context.MODE_PRIVATE)
             var themeMode by remember {
@@ -58,25 +69,67 @@ class MainActivity : ComponentActivity() {
                     }.getOrDefault(AppThemeMode.CALM_WALNUT)
                 )
             }
-            // Restore audio mute
+            var boardTheme by remember {
+                mutableStateOf(BoardTheme.byName(prefs.getString("board_theme", BoardTheme.CAPPUCCINO.name)))
+            }
             remember {
-                feedback.enabled = prefs.getBoolean("sound_enabled", true)
+                feedback.soundOn = prefs.getBoolean("sound_enabled", true)
+                feedback.hapticsOn = prefs.getBoolean("haptics_enabled", true)
+                feedback.enabled = feedback.soundOn || feedback.hapticsOn
                 true
             }
-            N64SpeedchessTheme(themeMode = themeMode) {
+            val pip = inPip.value
+            NexFishTheme(themeMode = themeMode, boardTheme = boardTheme) {
                 NexusApp(
                     engine = engine,
                     feedback = feedback,
                     database = db,
                     themeMode = themeMode,
+                    boardTheme = boardTheme,
                     prefs = prefs,
+                    inPictureInPicture = pip,
+                    onRequestPip = { enterPipMode() },
+                    onGameRunningChange = { running -> gameRunning.set(running) },
                     onThemeChange = {
                         themeMode = it
                         prefs.edit().putString("theme", it.name).apply()
+                    },
+                    onBoardThemeChange = {
+                        boardTheme = it
+                        prefs.edit().putString("board_theme", it.name).apply()
                     }
                 )
             }
         }
+    }
+
+    /** Enter PiP with a square board-friendly aspect ratio. Safe on API 26+ (minSdk). */
+    fun enterPipMode() {
+        if (isInPictureInPictureMode) return
+        try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(1, 1))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (_: Exception) {
+            // Device may disallow PiP (OEM restriction, multi-window off, etc.)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Auto-enter PiP when the user presses Home / switches apps during a live game
+        if (gameRunning.get() && !isInPictureInPictureMode) {
+            enterPipMode()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        _inPip.value = isInPictureInPictureMode
     }
 }
 
@@ -89,8 +142,13 @@ fun NexusApp(
     feedback: Feedback,
     database: AppDatabase,
     themeMode: AppThemeMode,
+    boardTheme: BoardTheme,
     prefs: android.content.SharedPreferences,
-    onThemeChange: (AppThemeMode) -> Unit
+    inPictureInPicture: Boolean = false,
+    onRequestPip: () -> Unit = {},
+    onGameRunningChange: (Boolean) -> Unit = {},
+    onThemeChange: (AppThemeMode) -> Unit,
+    onBoardThemeChange: (BoardTheme) -> Unit
 ) {
     val colors = LocalNexusColors.current
     val scope = rememberCoroutineScope()
@@ -102,9 +160,14 @@ fun NexusApp(
         onDispose {
             playSession.close()
             academySession.close()
-            puzzlesSession.close()
             gamesSession.close()
         }
+    }
+
+    // Keep Activity informed so Home-button can auto-enter PiP during a live match
+    val matchState = playSession.matchState
+    LaunchedEffect(matchState) {
+        onGameRunningChange(matchState == MatchState.RUNNING)
     }
 
     var screen by remember { mutableStateOf(AppScreen.PLAY) }
@@ -122,6 +185,7 @@ fun NexusApp(
     Scaffold(
         containerColor = colors.bg,
         topBar = {
+            if (!inPictureInPicture) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -129,6 +193,16 @@ fun NexusApp(
                 Column(Modifier.weight(1f)) {
                     Text("NexFish", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 18.sp, letterSpacing = 1.sp)
                     Text("CHESS ENGINE", color = colors.textPrimary, fontWeight = FontWeight.Light, fontSize = 11.sp, letterSpacing = 2.sp)
+                }
+                // Manual PiP entry while a game is live
+                if (matchState == MatchState.RUNNING) {
+                    IconButton(onClick = onRequestPip) {
+                        Icon(
+                            Icons.Default.PictureInPictureAlt,
+                            contentDescription = "Picture in Picture",
+                            tint = colors.accent
+                        )
+                    }
                 }
                 IconButton(onClick = {
                     val modes = AppThemeMode.entries
@@ -155,8 +229,10 @@ fun NexusApp(
                     )
                 }
             }
+            } // end if (!inPictureInPicture) topBar
         },
         bottomBar = {
+            if (!inPictureInPicture) {
             NavigationBar(containerColor = colors.card) {
                 data class Tab(val s: AppScreen, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
                 val tabs = listOf(
@@ -181,14 +257,17 @@ fun NexusApp(
                     )
                 }
             }
+            } // end if (!inPictureInPicture) bottomBar
         }
     ) { pad ->
-        Box(Modifier.fillMaxSize().padding(pad).padding(horizontal = 12.dp)) {
+        Box(Modifier.fillMaxSize().padding(pad).padding(horizontal = if (inPictureInPicture) 4.dp else 12.dp)) {
             when (screen) {
-                AppScreen.PLAY -> PlayTab(playSession, colors)
+                AppScreen.PLAY -> PlayTab(playSession, colors, inPictureInPicture = inPictureInPicture)
                 AppScreen.ACADEMY -> AcademyTab(academySession, colors)
                 AppScreen.GAMES -> GamesTab(gamesSession, colors)
                                 AppScreen.SETTINGS -> SettingsTab(
+                    boardTheme = boardTheme,
+                    onBoardThemeChange = onBoardThemeChange,
                     engine = engine,
                     feedback = feedback,
                     prefs = prefs,
@@ -214,7 +293,7 @@ fun NexusApp(
 }
 
 @Composable
-private fun PlayTab(session: GameSession, colors: NexusColors) {
+private fun PlayTab(session: GameSession, colors: NexusColors, inPictureInPicture: Boolean = false) {
     // Touch session state so recomposition tracks mutations
     val version = session.version
     val matchState = session.matchState
@@ -226,6 +305,27 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
     val review = session.reviewState
     val end = session.gameEnd
     val showEnd = end != null && !session.gameEndHidden
+
+    // Picture-in-Picture: board only, no scroll chrome (fits 1:1 window)
+    if (inPictureInPicture) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            ChessBoardView(
+                controller = session.displayController(),
+                version = version,
+                flipped = session.flipped,
+                selected = session.selected,
+                targets = session.targets,
+                lastFrom = session.lastFrom,
+                lastTo = session.lastTo,
+                premove = null,
+                arrows = emptyList(),
+                interactive = matchState == MatchState.RUNNING && !session.previewing && !session.paused,
+                onTap = { r, c -> session.onSquareTap(r, c) },
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+            )
+        }
+        return
+    }
 
     if (showEnd && end != null) {
         AlertDialog(
@@ -333,8 +433,8 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
             lastFrom = session.lastFrom,
             lastTo = session.lastTo,
             premove = null, // premoves disabled
-            arrows = session.previewArrows,
-            interactive = matchState != MatchState.SETUP && !session.previewing,
+            arrows = if (session.showPvHold && session.holdPvArrows.isNotEmpty()) session.holdPvArrows else session.previewArrows,
+            interactive = matchState != MatchState.SETUP && !session.previewing && !session.paused,
             onTap = { r, c -> session.onSquareTap(r, c) },
             modifier = Modifier.fillMaxWidth(),
             branchTint = session.branchMode,
@@ -391,6 +491,28 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         }
         Text(session.statusLine(), color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
 
+        // Move list strip
+        val sans = session.controller.moveHistorySan
+        if (sans.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                sans.forEachIndexed { i, san ->
+                    val num = if (i % 2 == 0) "${i / 2 + 1}." else ""
+                    Text(
+                        "$num$san",
+                        color = if (i == sans.lastIndex) colors.accent else colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (i == sans.lastIndex) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
 
         // 5-button control bar
@@ -413,6 +535,9 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
                     color = if (colors.isDark) colors.bg else Color.White)
             }
             CtrlIcon(Icons.Default.Analytics, colors, on = session.previewing) { session.togglePreview() }
+            CtrlIcon(Icons.Default.Timeline, colors, on = session.showPvHold) {
+                session.setPvHold(!session.showPvHold)
+            }
             CtrlIcon(Icons.Default.ScreenRotation, colors) { session.flipped = !session.flipped }
         }
 
@@ -423,10 +548,21 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
                 onClick = { session.changeVsEngine(!session.vsEngine) },
                 label = { Text(if (session.vsEngine) "vs Engine" else "Free play", fontSize = 12.sp) }
             )
+            FilterChip(
+                selected = false,
+                onClick = { session.newGameSameSettings() },
+                label = { Text("New game", fontSize = 12.sp) }
+            )
             if (matchState == MatchState.RUNNING) {
+                FilterChip(
+                    selected = session.paused,
+                    onClick = { session.togglePause() },
+                    label = { Text(if (session.paused) "Resume" else "Pause", fontSize = 12.sp) }
+                )
                 FilterChip(selected = false, onClick = { session.resign() }, label = { Text("Resign", fontSize = 12.sp) })
             }
         }
+
 
         Spacer(Modifier.height(12.dp))
         GlassCard(Modifier.fillMaxWidth(), pulse = eval?.mateIn != null) {
@@ -496,37 +632,79 @@ private fun PlayTab(session: GameSession, colors: NexusColors) {
         Spacer(Modifier.height(14.dp))
         SectionLabel("PLAY AS A LEGEND (ENGINE SIDE)")
         Text(
-            "You play your colour; the engine answers in the chosen legend's style.",
+            "Sorted by strength. Book moves when the line matches; otherwise Stockfish multi-PV + style.",
             color = colors.textSecondary,
             fontSize = 11.sp
         )
         Spacer(Modifier.height(6.dp))
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = session.opponentBot == null,
-                onClick = { session.opponentBot = null },
-                label = { Text("Standard", fontSize = 11.sp) }
-            )
-            LegendBot.entries.forEach { bot ->
-                FilterChip(
-                    selected = session.opponentBot == bot,
-                    onClick = {
-                        session.opponentBot = bot
-                        session.engineElo = bot.strength.coerceIn(800, 3200)
-                    },
-                    label = { Text(bot.displayName.split(" ").last(), fontSize = 11.sp, maxLines = 1) }
-                )
+        // Standard chip
+        FilterChip(
+            selected = session.opponentBot == null,
+            onClick = { session.opponentBot = null },
+            label = { Text("Standard engine", fontSize = 11.sp) }
+        )
+        Spacer(Modifier.height(6.dp))
+        // Two horizontally scrolling rows, highest Elo first
+        val legendsSorted = remember { LegendBot.entries.sortedByDescending { it.strength } }
+        val row1 = legendsSorted.filterIndexed { i, _ -> i % 2 == 0 }
+        val row2 = legendsSorted.filterIndexed { i, _ -> i % 2 == 1 }
+        fun shortName(bot: LegendBot): String = when (bot) {
+            LegendBot.MAGNUS -> "Magnus"
+            LegendBot.KASPAROV -> "Kasparov"
+            LegendBot.KARPOV -> "Karpov"
+            LegendBot.FISCHER -> "Fischer"
+            LegendBot.TAL -> "Tal"
+            LegendBot.CAPABLANCA -> "Capa"
+            LegendBot.PETROSIAN -> "Petrosian"
+            LegendBot.LASKER -> "Lasker"
+            LegendBot.DANYA -> "Danya"
+            LegendBot.NEPO -> "Nepo"
+            LegendBot.ANAND -> "Anand"
+            LegendBot.SINDAROV -> "Sindarov"
+            LegendBot.GUKESH -> "Gukesh"
+            LegendBot.PRAG -> "Pragg"
+            LegendBot.DING -> "Ding"
+            LegendBot.CARUANA -> "Caruana"
+            LegendBot.BASSEM -> "Bassem"
+            LegendBot.KASIM -> "Kasim"
+            LegendBot.SULTAN_KHAN -> "Sultan Khan"
+            LegendBot.KRAMNIK -> "Kramnik"
+            LegendBot.TUSHAR -> "Tushar"
+            LegendBot.SPASSKY -> "Spassky"
+        }
+        @Composable
+        fun LegendRow(bots: List<LegendBot>) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                bots.forEach { bot ->
+                    FilterChip(
+                        selected = session.opponentBot == bot,
+                        onClick = {
+                            session.opponentBot = bot
+                            session.engineElo = (bot.strength / 2).coerceIn(800, 2000)  // off-book uses half Elo so style > pure strength
+                        },
+                        label = {
+                            Text(
+                                "${shortName(bot)} · ${bot.strength}",
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
             }
         }
+        LegendRow(row1)
+        Spacer(Modifier.height(6.dp))
+        LegendRow(row2)
         session.opponentBot?.let { bot ->
             Text(
-                "${bot.displayName} · ${bot.style} · ~${bot.strength}",
+                "${bot.displayName} · ${bot.style} · ${bot.strength} · ${com.pixelpop25.n64speedchess.chess.LegendMoveBook.gameCount(bot)} games",
                 color = colors.accent,
                 fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 6.dp)
             )
         }
 
@@ -757,7 +935,20 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
                     .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("${line.eco}  ${line.name}", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${line.eco}  ${line.name}",
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "Win ${line.winPct}% · ★${line.difficulty}",
+                            color = colors.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     Text(
                         "You play ${if (line.side == PieceColor.WHITE) "White" else "Black"} · ${line.san.joinToString(" ")}",
                         color = colors.textSecondary,
@@ -786,29 +977,9 @@ private fun AcademyTab(session: GameSession, colors: NexusColors) {
 private fun GamesTab(session: GameSession, colors: NexusColors) {
     var text by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
-    val context = LocalContext.current
     val version = session.version
     val teaching = session.teachingMode
     val review = session.reviewState
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            val stream = context.contentResolver.openInputStream(uri) ?: return@rememberLauncherForActivityResult
-            val bmp = BitmapFactory.decodeStream(stream)
-            stream.close()
-            if (bmp == null) { status = "Could not read image"; return@rememberLauncherForActivityResult }
-            val w = bmp.width; val h = bmp.height
-            val px = IntArray(w * h)
-            bmp.getPixels(px, 0, w, 0, 0, w, h)
-            val result = BoardImageParser.parse(Raster(w, h, px), TemplateSet(emptyList()))
-            val fen = "${result.boardFen()} w - - 0 1"
-            if (session.loadPosition(fen)) status = "Board scanned · confidence ${(result.confidence * 100).toInt()}%"
-            else status = "Could not load scanned FEN"
-        } catch (e: Exception) {
-            status = "Scan failed: ${e.message}"
-        }
-    }
-
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
         if (session.importLoading) {
             GlassCard(Modifier.fillMaxWidth().padding(vertical = 40.dp), pulse = true) {
@@ -877,15 +1048,15 @@ private fun GamesTab(session: GameSession, colors: NexusColors) {
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Load & teach", color = if (colors.isDark) colors.bg else Color.White) }
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { picker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Scan board photo", color = colors.accent)
-                }
-                Text(
-                    "Tip: for a photo of a scoresheet, use Google Lens / Keep to OCR the moves into text, then paste above.",
-                    color = colors.textSecondary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                OutlinedButton(
+                    onClick = {
+                        val pgn = PgnParser.export(session.controller, white = "White", black = "Black", result = "*")
+                        // copy-friendly: put into the paste field
+                        text = pgn
+                        status = "PGN exported into the box — select all & copy"
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Export board as PGN", color = colors.accent) }
                 if (status.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(status, color = colors.textSecondary, fontSize = 13.sp)
@@ -1063,7 +1234,9 @@ private fun SettingsTab(
     profiles: List<UserProfile>,
     activeUser: String,
     themeMode: AppThemeMode,
+    boardTheme: BoardTheme,
     onThemeChange: (AppThemeMode) -> Unit,
+    onBoardThemeChange: (BoardTheme) -> Unit,
     onSelectUser: (String) -> Unit,
     onCreateUser: (String) -> Unit,
     onMode: (EngineMode) -> Unit,
@@ -1087,20 +1260,41 @@ private fun SettingsTab(
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            SectionLabel("SOUND")
+            SectionLabel("SOUND & HAPTICS")
             var soundOn by remember { mutableStateOf(prefs.getBoolean("sound_enabled", true)) }
+            var hapticsOn by remember { mutableStateOf(prefs.getBoolean("haptics_enabled", true)) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Move sounds & haptics", color = colors.textPrimary)
+                Text("Move sounds", color = colors.textPrimary)
                 Switch(
                     checked = soundOn,
                     onCheckedChange = {
                         soundOn = it
-                        feedback.enabled = it
+                        feedback.soundOn = it
+                        feedback.enabled = soundOn || hapticsOn
                         prefs.edit().putBoolean("sound_enabled", it).apply()
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = colors.accent, checkedTrackColor = colors.accent.copy(alpha = 0.4f))
                 )
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Haptics", color = colors.textPrimary)
+                Switch(
+                    checked = hapticsOn,
+                    onCheckedChange = {
+                        hapticsOn = it
+                        feedback.hapticsOn = it
+                        feedback.enabled = soundOn || hapticsOn
+                        prefs.edit().putBoolean("haptics_enabled", it).apply()
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = colors.accent, checkedTrackColor = colors.accent.copy(alpha = 0.4f))
+                )
+            }
+            Text(
+                "Board square colours stay classic walnut in every palette — only UI chrome changes.",
+                color = colors.textSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 6.dp)
+            )
         }
 
         GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
@@ -1160,8 +1354,57 @@ private fun SettingsTab(
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
             ) { Text("Add profile", color = if (colors.isDark) colors.bg else Color.White) }
         }
+
+        GlassCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            SectionLabel("CHESSBOARD")
+            Text("Board colours only — independent of the app palette.", color = colors.textSecondary, fontSize = 11.sp)
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                BoardTheme.entries.chunked(2).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { bt ->
+                            val selected = boardTheme == bt
+                            Surface(
+                                color = colors.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) colors.accent else colors.border,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { onBoardThemeChange(bt) }
+                                    .padding(8.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    // Mini board preview 4x2
+                                    Column {
+                                        for (r in 0..1) {
+                                            Row {
+                                                for (c in 0..3) {
+                                                    Box(
+                                                        Modifier
+                                                            .size(18.dp)
+                                                            .background(if ((r + c) % 2 == 0) bt.light else bt.dark)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(bt.label, color = colors.textPrimary, fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
         GlassCard(Modifier.fillMaxWidth()) {
-            SectionLabel("PALETTE")
+            SectionLabel("APP PALETTE")
             Text(themeMode.label, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

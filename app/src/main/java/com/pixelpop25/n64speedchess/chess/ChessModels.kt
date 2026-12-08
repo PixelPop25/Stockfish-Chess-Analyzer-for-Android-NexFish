@@ -182,7 +182,55 @@ enum class GameVariant(
     THREE_KNIGHTS_VS_TWO_BISHOPS("3N vs 2B", "Knight army vs bishop pair", "Chaos Armies", "Checkmate",
         "4k3/8/8/2b1b3/8/2N1N1N1/8/4K3 w - - 0 1");
 
-    companion object {
+
+    // ---- House Rules (custom movement / capture — built-in engine only; Stockfish stays on FIDE) ----
+    BISHOPS_VS_KNIGHTS(
+        "Bishops vs Knights", "White bishops-only army vs Black knights-only army", "House Rules", "Checkmate",
+        "1n1n1n1n/pppppppp/8/8/8/8/PPPPPPPP/1B1B1B1B w - - 0 1", standardRules = false),
+    QUEENS_VS_ROOKS_KNIGHTS(
+        "5 Queens vs Rooks+Knights", "5 queens + pawn row vs 5 rooks, 5 knights, 5 pawns", "House Rules", "Checkmate",
+        "nnnnn3/ppppp3/8/8/8/8/PPPPP3/QQQQQ2K w - - 0 1", standardRules = false),
+    SNIPER_BISHOPS(
+        "Sniper Bishops", "Bishops capture without moving (fire along diagonals)", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    CAPTURE_TRANSFORM(
+        "Capture Transform", "Capturing a piece turns you into it (not king)", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    PAWN_CAPTURE_TRANSFORM(
+        "Pawn Capture Transform", "Pawn captures become the taken piece (not king)", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    FIVE_MOVE_LIFE(
+        "Five-Move Life", "Non-king pieces vanish after their 5th move", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    CHECKERS_PAWNS(
+        "Checkers Pawns", "Pawns move/capture diagonally like draughts", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    ALWAYS_DOUBLE_PAWN(
+        "Always Double Step", "Pawns may always move two squares forward", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    ROTATED_SLIDERS(
+        "Rotated Pieces", "Rooks↔bishops, bishops↔knights, knights↔rooks; no castling", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    LONG_KNIGHTS(
+        "Long Knights", "Knights leap 2× farther (4,2) / (2,4)", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    FLEX_PAWNS(
+        "Flex Pawns", "Pawns move back/sideways; promote early", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    IDLE_VANISH(
+        "Idle Vanish", "Unused non-restricted pieces vanish after 5 plies idle", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    NO_REPEAT_PIECE(
+        "No Repeat Piece", "Can't move same non-king piece twice in a row; pawns go sideways", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    FORCE_CAPTURE(
+        "Force Capture", "Captures mandatory like checkers", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+    DOUBLE_MOVE(
+        "Double Move", "Two moves per turn (king still FIDE-safe)", "House Rules", "Checkmate",
+        STANDARD_FEN, standardRules = false),
+
+        companion object {
         fun byCategory(): Map<String, List<GameVariant>> = entries.groupBy { it.category }
     }
 }

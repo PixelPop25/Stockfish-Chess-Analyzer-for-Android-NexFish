@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "N64Speedchess"
+rootProject.name = "NexFish"
 include(":app")

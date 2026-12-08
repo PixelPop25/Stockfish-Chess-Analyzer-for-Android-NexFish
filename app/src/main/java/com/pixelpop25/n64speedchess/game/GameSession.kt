@@ -28,6 +28,7 @@ enum class TimeControl(val label: String, val baseSec: Int, val incrementSec: In
     BLITZ_3_2("3+2", 180, 2),
     BLITZ_5_0("5+0", 300, 0),
     RAPID_10_5("10+5", 600, 5),
+    CLASSICAL_10("10+0", 600, 0),
     CLASSICAL_30("30+0", 1800, 0)
 }
 
@@ -75,16 +76,19 @@ class GameSession(
 
     // ---- match / settings
     var vsEngine by mutableStateOf(true); private set
+    var paused by mutableStateOf(false); private set
     var matchState by mutableStateOf(MatchState.SETUP); private set
     var colorChoice by mutableStateOf(ColorChoice.WHITE)
     var humanColor by mutableStateOf(PieceColor.WHITE); private set
     var engineElo by mutableIntStateOf(3200)
     /** When set, the engine side plays in this legend's style. */
     var opponentBot by mutableStateOf<com.pixelpop25.n64speedchess.chess.LegendBot?>(null)
-    var timeControl by mutableStateOf(TimeControl.BLITZ_3_2)
+    var timeControl by mutableStateOf(TimeControl.CLASSICAL_10)
     var whiteMs by mutableLongStateOf(0L); private set
     var blackMs by mutableLongStateOf(0L); private set
     var thinking by mutableStateOf(false); private set
+    var showPvHold by mutableStateOf(false); private set
+    var holdPvArrows by mutableStateOf<List<BoardArrow>>(emptyList()); private set
 
     // ---- evaluation
     var liveEval by mutableStateOf<EngineEval?>(null); private set
@@ -169,7 +173,9 @@ class GameSession(
     fun statusLine(): String {
         val over = controller.isGameOver
         return when {
-            previewing -> previewCaption
+            // Preview caption is rendered once by the UI — do not also return it here.
+            previewing -> ""
+            paused -> "Paused"
             thinking -> "Engine is thinking…"
             premove != null -> "Premove set — tap the board to cancel"
             branchMode -> "Branch mode — explore side lines"
@@ -413,7 +419,7 @@ class GameSession(
     // ------------------------------------------------------------------ engine
 
     private fun maybeEngineMove() {
-        if (matchState != MatchState.RUNNING || branchMode || previewing) return
+        if (matchState != MatchState.RUNNING || branchMode || previewing || paused) return
         if (controller.isGameOver || controller.activeColor == humanColor) return
         if (engineJob?.isActive == true) return
         analysisJob?.cancel()
@@ -425,14 +431,23 @@ class GameSession(
                 val t0 = System.nanoTime()
                 val bot = opponentBot
                 val mv = if (bot != null) {
-                    // Strong multi-PV analysis, then style-pick like the legend
-                    val e = engine.analyze(snapshot, depth = 16, multiPv = 5)
-                    val lines = e.lines.map { it.uci to it.scoreCp }
-                    com.pixelpop25.n64speedchess.chess.LegendStylePicker.pickUci(
-                        bot, lines, snapshot.activeColor, snapshot.moveHistoryUci.size, snapshot.toFen()
-                    ) ?: e.bestMove.ifBlank { null }
+                    // 1) Real-game SAN book when the line matches
+                    val bookSan = com.pixelpop25.n64speedchess.chess.LegendMoveBook.suggestSan(bot, snapshot.moveHistorySan)
+                    val bookUci = bookSan?.let { snapshot.findMoveBySan(it)?.uci() }
+                    if (bookUci != null && snapshot.isLegalUci(bookUci)) {
+                        bookUci
+                    } else {
+                        // 2) Off-book: half of legend Elo so personality bias beats pure engine strength
+                        val offBookElo = (bot.strength / 2).coerceIn(800, 2000)
+                        val e = engine.analyze(snapshot, depth = 12, multiPv = 4)
+                        val lines = e.lines.map { it.uci to it.scoreCp }
+                        val styled = com.pixelpop25.n64speedchess.chess.LegendStylePicker.pickUci(
+                            bot, lines, snapshot.activeColor, snapshot.moveHistoryUci.size, snapshot.toFen()
+                        )
+                        styled ?: engine.chooseMove(snapshot, offBookElo, thinkTimeMs().coerceAtLeast(400))
+                            ?: e.bestMove.ifBlank { null }
+                    }
                 } else {
-                    // Slider controls general vs-engine strength (default 3200 = full strength)
                     engine.chooseMove(snapshot, engineElo, thinkTimeMs().coerceAtLeast(400))
                 }
                 val spent = (System.nanoTime() - t0) / 1_000_000
@@ -535,16 +550,16 @@ class GameSession(
         val key = currentKey()
         analysisJob = scope.launch {
             try {
-                var e = engine.analyze(snap, depth = 10, multiPv = 5)
+                var e = engine.analyze(snap, depth = 10, multiPv = 4)
                 // Online APIs often return a single line — fill multipv from the built-in engine so the UI shows 5–7 ideas
                 if (e.lines.size < 3 && snap.variant.standardRules) {
-                    val local = engine.analyze(snap, depth = 8, multiPv = 5, allowOnline = false)
+                    val local = engine.analyze(snap, depth = 8, multiPv = 4, allowOnline = false)
                     if (local.lines.size > e.lines.size) {
                         e = e.copy(
                             lines = (listOfNotNull(e.lines.firstOrNull()) + local.lines)
                                 .distinctBy { it.uci.take(4) }
                                 .take(7),
-                            multiPv = 7
+                            multiPv = 4
                         )
                     }
                 }
@@ -651,6 +666,24 @@ class GameSession(
         finish(GameEnd("You resigned", "${if (winner == PieceColor.WHITE) "White" else "Black"} wins", winner))
     }
 
+    fun togglePause() {
+        if (matchState != MatchState.RUNNING) return
+        paused = !paused
+        if (!paused) {
+            lastTickNs = System.nanoTime()
+            if (controller.activeColor != humanColor && !branchMode) maybeEngineMove()
+            else requestAnalysis()
+        } else {
+            engineJob?.cancel(); thinking = false
+        }
+        bump()
+    }
+
+    fun newGameSameSettings() {
+        paused = false
+        newGame(controller.variant)
+    }
+
     private fun resetBoardState() {
         selected = null; targets = emptyList()
         lastFrom = null; lastTo = null
@@ -745,6 +778,26 @@ class GameSession(
 
     // ------------------------------------------------------------------ 10-move paced preview
 
+    fun setPvHold(on: Boolean) {
+        showPvHold = on
+        if (!on) {
+            holdPvArrows = emptyList()
+            bump()
+            return
+        }
+        val e = liveEval
+        val arrows = ArrayList<BoardArrow>()
+        val pc = controller.copyForSearch()
+        for (uci in (e?.pv ?: emptyList()).take(4)) {
+            val m = pc.findLegalMove(uci) ?: break
+            val pieceType = pc.board[m.fr][m.fc]?.type
+            arrows.add(BoardArrow(m.fr to m.fc, m.tr to m.tc, 0xFF4FC3F7, pieceType == PieceType.KNIGHT && !m.isCastle))
+            if (!pc.makeMove(m)) break
+        }
+        holdPvArrows = arrows
+        bump()
+    }
+
     fun togglePreview() {
         if (previewing) stopPreview() else startPreview()
     }
@@ -792,7 +845,8 @@ class GameSession(
                         if (fade) a.copy(argb = (a.argb and 0x00FFFFFFL) or 0x55000000L) else a
                     }
                     previewCaption = "Preview $shown/$PREVIEW_PLIES · ${if (mover == PieceColor.WHITE) "White" else "Black"}: $san"
-                    lastFrom = null
+                    lastFrom = m.fr to m.fc
+                    lastTo = m.tr to m.tc
                     bump()
                     feedback.onMove()
                     delay(PREVIEW_STEP_MS)
@@ -835,6 +889,7 @@ class GameSession(
     }
 
     private fun tickClock() {
+        if (paused) return
         val now = System.nanoTime()
         val dt = (now - lastTickNs) / 1_000_000
         lastTickNs = now
@@ -1148,6 +1203,6 @@ class GameSession(
 
     companion object {
         const val PREVIEW_PLIES = 10
-        const val PREVIEW_STEP_MS = 1000L
+        const val PREVIEW_STEP_MS = 750L
     }
 }

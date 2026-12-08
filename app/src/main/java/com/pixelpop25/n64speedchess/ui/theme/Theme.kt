@@ -5,6 +5,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 // ---------- Shared board (classic wood) ----------
@@ -39,7 +40,12 @@ enum class AppThemeMode(val label: String) {
     CRIMSON_NIGHT("Crimson Night"),
     SLATE_BLUE("Slate Blue"),
     SANDSTONE("Sandstone"),
-    ROYAL_LIGHT("Royal Light")
+    ROYAL_LIGHT("Royal Light"),
+    PAPER_WHITE("Paper White"),
+    CLOUD_MINT("Cloud Mint"),
+    SUNRISE("Sunrise"),
+    LAVENDER_LIGHT("Lavender Light"),
+    SKY_LIGHT("Sky Light")
 }
 
 data class NexusColors(
@@ -54,13 +60,15 @@ data class NexusColors(
     val success: Color,
     val danger: Color,
     val isDark: Boolean,
-    val boardLight: Color = Color(0xFFE8D0A9),
+    val boardLight: Color = Color(0xFFF0D9B5),
     val boardDark: Color = Color(0xFFB58863)
 )
 
 val LocalNexusColors = compositionLocalOf {
     colorsFor(AppThemeMode.NEXFISH_DARK)
 }
+
+val LocalBoardTheme = compositionLocalOf { BoardTheme.CAPPUCCINO }
 
 fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
     AppThemeMode.NEXFISH_DARK -> NexusColors(
@@ -75,8 +83,8 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         success = Color(0xFF3DDC97),
         danger = Color(0xFFFF5C7A),
         isDark = true,
-        boardLight = Color(0xFFB8E0C8),
-        boardDark = Color(0xFF2A4A3A)
+        boardLight = Color(0xFFF0D9B5),
+        boardDark = Color(0xFFB58863)
     )
     AppThemeMode.ARCADE_NEON -> NexusColors(
         bg = Color(0xFF0A0A12),
@@ -90,8 +98,8 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         success = Color(0xFF39FF14),
         danger = Color(0xFFFF3B3B),
         isDark = true,
-        boardLight = Color(0xFFE0B8F0),
-        boardDark = Color(0xFF3A2A50)
+        boardLight = Color(0xFFF0D9B5),
+        boardDark = Color(0xFFB58863)
     )
     AppThemeMode.OCEAN_TEAL -> NexusColors(
         bg = Color(0xFF071A1C),
@@ -105,8 +113,8 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         success = Color(0xFF2EC4B6),
         danger = Color(0xFFE76F51),
         isDark = true,
-        boardLight = Color(0xFFB8E0DC),
-        boardDark = Color(0xFF1A4A48)
+        boardLight = Color(0xFFF0D9B5),
+        boardDark = Color(0xFFB58863)
     )
     AppThemeMode.ROYAL_PURPLE -> NexusColors(
         bg = Color(0xFF140B1F),
@@ -120,8 +128,8 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         success = Color(0xFF80ED99),
         danger = Color(0xFFF72585),
         isDark = true,
-        boardLight = Color(0xFFE0D0F0),
-        boardDark = Color(0xFF3A2A55)
+        boardLight = Color(0xFFF0D9B5),
+        boardDark = Color(0xFFB58863)
     )
     AppThemeMode.CALM_WALNUT -> NexusColors(
         bg = Color(0xFF1A1410),
@@ -135,7 +143,7 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         success = Color(0xFF6B8E4E),
         danger = Color(0xFFB85C38),
         isDark = true,
-        boardLight = Color(0xFFE8D0A9),
+        boardLight = Color(0xFFF0D9B5),
         boardDark = Color(0xFFB58863)
     )
 
@@ -144,28 +152,28 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         border = Color(0xFF2E4034), accent = Color(0xFF7CB342), accentSoft = Color(0xFF558B2F),
         textPrimary = Color(0xFFE8F5E9), textSecondary = Color(0xFFA5D6A7),
         success = Color(0xFF7CB342), danger = Color(0xFFE57373), isDark = true,
-        boardLight = Color(0xFFC8E6C9), boardDark = Color(0xFF2E5A3A)
+        boardLight = Color(0xFFF0D9B5), boardDark = Color(0xFFB58863)
     )
     AppThemeMode.CRIMSON_NIGHT -> NexusColors(
         bg = Color(0xFF1A0A0C), surface = Color(0xFF241014), card = Color(0xFF2E161A),
         border = Color(0xFF4A2028), accent = Color(0xFFEF5350), accentSoft = Color(0xFFC62828),
         textPrimary = Color(0xFFFFEBEE), textSecondary = Color(0xFFEF9A9A),
         success = Color(0xFF81C784), danger = Color(0xFFEF5350), isDark = true,
-        boardLight = Color(0xFFFFCDD2), boardDark = Color(0xFF5D2A30)
+        boardLight = Color(0xFFF0D9B5), boardDark = Color(0xFFB58863)
     )
     AppThemeMode.SLATE_BLUE -> NexusColors(
         bg = Color(0xFF0D1117), surface = Color(0xFF161B22), card = Color(0xFF1C2330),
         border = Color(0xFF30363D), accent = Color(0xFF58A6FF), accentSoft = Color(0xFF1F6FEB),
         textPrimary = Color(0xFFE6EDF3), textSecondary = Color(0xFF8B949E),
         success = Color(0xFF3FB950), danger = Color(0xFFF85149), isDark = true,
-        boardLight = Color(0xFFC9D1D9), boardDark = Color(0xFF2D4A6F)
+        boardLight = Color(0xFFF0D9B5), boardDark = Color(0xFFB58863)
     )
     AppThemeMode.SANDSTONE -> NexusColors(
         bg = Color(0xFF1C1814), surface = Color(0xFF26201A), card = Color(0xFF302820),
         border = Color(0xFF4A3E32), accent = Color(0xFFD4A574), accentSoft = Color(0xFFA67C52),
         textPrimary = Color(0xFFF5EDE4), textSecondary = Color(0xFFC4B5A0),
         success = Color(0xFF8FBC8F), danger = Color(0xFFCD5C5C), isDark = true,
-        boardLight = Color(0xFFE8D5B7), boardDark = Color(0xFF8B6914)
+        boardLight = Color(0xFFF0D9B5), boardDark = Color(0xFFB58863)
     )
     AppThemeMode.ROYAL_LIGHT -> NexusColors(
         bg = Color(0xFFF7F1E5),
@@ -179,14 +187,46 @@ fun colorsFor(mode: AppThemeMode): NexusColors = when (mode) {
         success = Color(0xFF4A7C3F),
         danger = Color(0xFFA04030),
         isDark = false,
-        boardLight = Color(0xFFF0E6D0),
+        boardLight = Color(0xFFF0D9B5),
         boardDark = Color(0xFFB58863)
     )
+    AppThemeMode.PAPER_WHITE -> NexusColors(
+        bg = Color(0xFFF7F8FA), surface = Color(0xFFFFFFFF), card = Color(0xFFFFFFFF),
+        border = Color(0xFFD8DEE6), accent = Color(0xFF2563EB), accentSoft = Color(0xFF93C5FD),
+        textPrimary = Color(0xFF0F172A), textSecondary = Color(0xFF64748B),
+        success = Color(0xFF16A34A), danger = Color(0xFFDC2626), isDark = false
+    )
+    AppThemeMode.CLOUD_MINT -> NexusColors(
+        bg = Color(0xFFF0FDFA), surface = Color(0xFFFFFFFF), card = Color(0xFFFFFFFF),
+        border = Color(0xFFCCFBF1), accent = Color(0xFF0D9488), accentSoft = Color(0xFF5EEAD4),
+        textPrimary = Color(0xFF134E4A), textSecondary = Color(0xFF5B7C7A),
+        success = Color(0xFF059669), danger = Color(0xFFE11D48), isDark = false
+    )
+    AppThemeMode.SUNRISE -> NexusColors(
+        bg = Color(0xFFFFF7ED), surface = Color(0xFFFFFFFF), card = Color(0xFFFFFBEB),
+        border = Color(0xFFFED7AA), accent = Color(0xFFEA580C), accentSoft = Color(0xFFFDBA74),
+        textPrimary = Color(0xFF7C2D12), textSecondary = Color(0xFF9A6B4F),
+        success = Color(0xFF16A34A), danger = Color(0xFFDC2626), isDark = false
+    )
+    AppThemeMode.LAVENDER_LIGHT -> NexusColors(
+        bg = Color(0xFFFAF5FF), surface = Color(0xFFFFFFFF), card = Color(0xFFFFFFFF),
+        border = Color(0xFFE9D5FF), accent = Color(0xFF7C3AED), accentSoft = Color(0xFFC4B5FD),
+        textPrimary = Color(0xFF3B0764), textSecondary = Color(0xFF6B7280),
+        success = Color(0xFF16A34A), danger = Color(0xFFE11D48), isDark = false
+    )
+    AppThemeMode.SKY_LIGHT -> NexusColors(
+        bg = Color(0xFFF0F9FF), surface = Color(0xFFFFFFFF), card = Color(0xFFFFFFFF),
+        border = Color(0xFFBAE6FD), accent = Color(0xFF0284C7), accentSoft = Color(0xFF7DD3FC),
+        textPrimary = Color(0xFF0C4A6E), textSecondary = Color(0xFF64748B),
+        success = Color(0xFF059669), danger = Color(0xFFDC2626), isDark = false
+    )
+
 }
 
 @Composable
-fun N64SpeedchessTheme(
+fun NexFishTheme(
     themeMode: AppThemeMode = AppThemeMode.CALM_WALNUT,
+    boardTheme: BoardTheme = BoardTheme.CAPPUCCINO,
     content: @Composable () -> Unit
 ) {
     val colors = colorsFor(themeMode)
@@ -214,7 +254,10 @@ fun N64SpeedchessTheme(
         )
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalNexusColors provides colors) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalNexusColors provides colors,
+        LocalBoardTheme provides boardTheme
+    ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }

@@ -19,8 +19,10 @@ class SearchResult(val lines: List<SearchLine>, val depth: Int, val nodes: Long)
 /**
  * Small, dependency-free alpha-beta engine that understands every rule in [ChessBoardController],
  * including all variants. It is the fallback when there is no network / local Stockfish and the
- * only engine used for variants a normal Stockfish cannot play. It is not Stockfish-strong
- * (roughly club level at depth 4+), which is why the UI labels its source.
+ * only engine used for variants a normal Stockfish cannot play.
+ * Strengthened with quiescence, MVV-LVA, killers and history heuristics.
+ * At depth 8-10 it reaches strong club / low master level on-device (still far from Stockfish)
+ * but remains the only engine that understands every house-rule variant.
  */
 object SimpleEngine {
     private const val INF = 1_000_000
@@ -34,7 +36,7 @@ object SimpleEngine {
         timeMs: Long,
         multiPv: Int = 1,
         shouldStop: () -> Boolean = { false }
-    ): SearchResult = Searcher(root, timeMs, shouldStop).run(maxDepth.coerceIn(1, 12), multiPv.coerceIn(1, 8))
+    ): SearchResult = Searcher(root, timeMs, shouldStop).run(maxDepth.coerceIn(1, 14), multiPv.coerceIn(1, 8))
 
     /**
      * Picks a move for engine play at roughly [elo] strength. Weaker levels search shallower and
@@ -48,11 +50,12 @@ object SimpleEngine {
         shouldStop: () -> Boolean = { false }
     ): String? {
         val depth = when {
-            elo < 1000 -> 1
-            elo < 1400 -> 2
-            elo < 1800 -> 3
-            elo < 2200 -> 4
-            else -> 6
+            elo < 1000 -> 2
+            elo < 1400 -> 3
+            elo < 1800 -> 4
+            elo < 2200 -> 6
+            elo < 2600 -> 8
+            else -> 10
         }
         val margin = when {
             elo < 1000 -> 260
@@ -87,6 +90,8 @@ object SimpleEngine {
         private var nodes = 0L
         private val pv = Array(MAX_PLY) { arrayOfNulls<Move>(MAX_PLY) }
         private val pvLen = IntArray(MAX_PLY)
+        private val killers = Array(MAX_PLY) { arrayOfNulls<Move>(2) }
+        private val history = Array(64) { IntArray(64) }
 
         private fun checkTime() {
             if ((nodes and 255L) == 0L) {
@@ -155,12 +160,12 @@ object SimpleEngine {
 
         private class ScoredLine(val move: Move, val score: Int, val line: List<Move>)
 
-        private fun orderMoves(moves: List<Move>, first: Move?): List<Move> {
-            val scored = moves.map { m -> m to moveScore(m, first) }
+        private fun orderMoves(moves: List<Move>, first: Move?, ply: Int = 0): List<Move> {
+            val scored = moves.map { m -> m to moveScore(m, first, ply) }
             return scored.sortedByDescending { it.second }.map { it.first }
         }
 
-        private fun moveScore(m: Move, first: Move?): Int {
+        private fun moveScore(m: Move, first: Move?, ply: Int = 0): Int {
             var s = 0
             if (first != null && m.sameAs(first)) s += 1_000_000
             if (m.isCapture) {
@@ -169,6 +174,13 @@ object SimpleEngine {
                 s += 10_000 + (victim?.centipawns ?: 0) * 10 - (attacker?.centipawns ?: 0)
             }
             if (m.promo != null) s += 9_000 + m.promo.centipawns
+            if (!m.isCapture && m.promo == null && ply in killers.indices) {
+                if (killers[ply][0]?.sameAs(m) == true) s += 8_500
+                else if (killers[ply][1]?.sameAs(m) == true) s += 8_000
+            }
+            val from = m.fr * 8 + m.fc
+            val to = m.tr * 8 + m.tc
+            if (from in 0..63 && to in 0..63) s += history[from][to].coerceIn(0, 7_000)
             return s
         }
 
@@ -190,7 +202,7 @@ object SimpleEngine {
             if (depth <= 0) return quiesce(alpha, beta, ply, 0, moves)
             if (ply >= MAX_PLY - 2) return evaluate()
 
-            val ordered = orderMoves(moves, null)
+            val ordered = orderMoves(moves, null, ply)
             var best = -INF
             for (m in ordered) {
                 val u = g.doMove(m)
@@ -204,7 +216,20 @@ object SimpleEngine {
                         val childLen = pvLen[ply + 1]
                         for (i in 0 until childLen) pv[ply][i + 1] = pv[ply + 1][i]
                         pvLen[ply] = childLen + 1
-                        if (alpha >= beta) break
+                        if (alpha >= beta) {
+                            if (!m.isCapture && m.promo == null && ply in killers.indices) {
+                                if (killers[ply][0]?.sameAs(m) != true) {
+                                    killers[ply][1] = killers[ply][0]
+                                    killers[ply][0] = m
+                                }
+                                val from = m.fr * 8 + m.fc
+                                val to = m.tr * 8 + m.tc
+                                if (from in 0..63 && to in 0..63) {
+                                    history[from][to] = (history[from][to] + depth * depth).coerceAtMost(12_000)
+                                }
+                            }
+                            break
+                        }
                     }
                 }
             }
@@ -221,7 +246,7 @@ object SimpleEngine {
                 if (standPat >= beta) return standPat
                 if (standPat > alpha) alpha = standPat
             }
-            if (qd >= 4 || ply >= MAX_PLY - 2) return standPat
+            if (qd >= 6 || ply >= MAX_PLY - 2) return standPat
             val legal = legalIn ?: g.generateLegal()
             val caps = legal.filter { it.isCapture || it.promo != null }
             if (caps.isEmpty()) return standPat

@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.NexusChess" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#1A1410</item>
-        <item name="android:navigationBarColor">#1A1410</item>
-        <item name="android:windowBackground">#1A1410</item>
+        <item name="android:statusBarColor">#0B1220</item>
+        <item name="android:navigationBarColor">#0B1220</item>
+        <item name="android:windowBackground">#0B1220</item>
+    </style>
+    <style name="Theme.NexFish.Splash" parent="Theme.NexusChess">
+        <item name="android:windowBackground">@drawable/nexfish_splash</item>
     </style>
 </resources>

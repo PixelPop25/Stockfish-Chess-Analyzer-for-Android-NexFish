@@ -391,6 +391,7 @@ class ChessBoardController(
                     val dr2 = r + 2 * dir
                     if (dr2 in 0..7 && board[dr2][c] == null) {
                         if (r == startRow) out.add(Move(r, c, dr2, c, null, Move.DOUBLE_PUSH))
+                        else if (variant == GameVariant.ALWAYS_DOUBLE_PAWN) out.add(Move(r, c, dr2, c, null, Move.DOUBLE_PUSH))
                         else if (variant == GameVariant.HORDE && color == PieceColor.WHITE && r == 7) {
                             out.add(Move(r, c, dr2, c, null, 0))
                         }
@@ -410,14 +411,52 @@ class ChessBoardController(
                     }
                 }
             }
+
+                // House rules: checkers / flex / sideways pawns
+                if (variant == GameVariant.CHECKERS_PAWNS) {
+                    out.removeAll { it.fr == r && it.fc == c }
+                    val fdir = if (color == PieceColor.WHITE) -1 else 1
+                    for (dc in intArrayOf(-1, 1)) {
+                        val nr = r + fdir; val nc = c + dc
+                        if (nr !in 0..7 || nc !in 0..7) continue
+                        if (board[nr][nc] == null) addPawnMove(out, r, c, nr, nc, 0, color)
+                        else if (board[nr][nc]!!.color != color) {
+                            val jr = nr + fdir; val jc = nc + dc
+                            if (jr in 0..7 && jc in 0..7 && board[jr][jc] == null)
+                                addPawnMove(out, r, c, jr, jc, Move.CAPTURE, color)
+                        }
+                    }
+                }
+                if (variant == GameVariant.FLEX_PAWNS || variant == GameVariant.NO_REPEAT_PIECE) {
+                    // horizontal + backward quiet steps
+                    for (dr in intArrayOf(-1, 0, 1)) for (dc in intArrayOf(-1, 0, 1)) {
+                        if (dr == 0 && dc == 0) continue
+                        if (variant == GameVariant.NO_REPEAT_PIECE && dr != 0 && dc == 0) continue // sideways only extra
+                        if (variant == GameVariant.FLEX_PAWNS) {
+                            val nr = r + dr; val nc = c + dc
+                            if (nr !in 0..7 || nc !in 0..7) continue
+                            if (board[nr][nc] == null) out.add(Move(r, c, nr, nc))
+                        } else if (dc != 0 && dr == 0) {
+                            val nc = c + dc
+                            if (nc in 0..7 && board[r][nc] == null) out.add(Move(r, c, r, nc))
+                        }
+                    }
+                }
+
             PieceType.KNIGHT -> {
-                for (i in 0 until 8) {
-                    val nr = r + KN_DR[i]
-                    val nc = c + KN_DC[i]
-                    if (nr !in 0..7 || nc !in 0..7) continue
-                    val t = board[nr][nc]
-                    if (t == null) out.add(Move(r, c, nr, nc))
-                    else if (t.color != color) out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                if (variant == GameVariant.ROTATED_SLIDERS) {
+                    // Knights move like rooks
+                    slide(r, c, color, 0, 4, out)
+                } else {
+                    val scale = if (variant == GameVariant.LONG_KNIGHTS) 2 else 1
+                    for (i in 0 until 8) {
+                        val nr = r + KN_DR[i] * scale
+                        val nc = c + KN_DC[i] * scale
+                        if (nr !in 0..7 || nc !in 0..7) continue
+                        val t = board[nr][nc]
+                        if (t == null) out.add(Move(r, c, nr, nc))
+                        else if (t.color != color) out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                    }
                 }
             }
             PieceType.KING -> {
@@ -434,8 +473,24 @@ class ChessBoardController(
                 }
                 addCastling(r, c, color, out)
             }
-            PieceType.BISHOP -> slide(r, c, color, 4, 8, out)
-            PieceType.ROOK -> slide(r, c, color, 0, 4, out)
+            PieceType.BISHOP -> {
+                if (variant == GameVariant.ROTATED_SLIDERS) {
+                    // Bishops move like knights
+                    for (i in 0 until 8) {
+                        val nr = r + KN_DR[i]; val nc = c + KN_DC[i]
+                        if (nr !in 0..7 || nc !in 0..7) continue
+                        val t = board[nr][nc]
+                        if (t == null) out.add(Move(r, c, nr, nc))
+                        else if (t.color != color) out.add(Move(r, c, nr, nc, null, Move.CAPTURE))
+                    }
+                } else slide(r, c, color, 4, 8, out)
+            }
+            PieceType.ROOK -> {
+                if (variant == GameVariant.ROTATED_SLIDERS) {
+                    // Rooks move like bishops
+                    slide(r, c, color, 4, 8, out)
+                } else slide(r, c, color, 0, 4, out)
+            }
             PieceType.QUEEN -> slide(r, c, color, 0, 8, out)
         }
     }
@@ -461,7 +516,7 @@ class ChessBoardController(
     }
 
     private fun addCastling(r: Int, c: Int, color: PieceColor, out: MutableList<Move>) {
-        if (variant == GameVariant.ANTICHESS || c != 4) return
+        if (variant == GameVariant.ANTICHESS || variant == GameVariant.ROTATED_SLIDERS || c != 4) return
         val row = if (color == PieceColor.WHITE) 7 else 0
         if (r != row) return
         val canK = if (color == PieceColor.WHITE) whiteCanCastleKingside else blackCanCastleKingside
@@ -498,6 +553,7 @@ class ChessBoardController(
         val piece = board[m.fr][m.fc] ?: return
         u.save(board, m.fr, m.fc)
         u.save(board, m.tr, m.tc)
+        val capturedType = board[m.tr][m.tc]?.type
         board[m.fr][m.fc] = null
         var capture = board[m.tr][m.tc] != null
         if (m.isEnPassant) {
@@ -516,7 +572,15 @@ class ChessBoardController(
                 board[m.fr][0] = null
             }
         }
-        board[m.tr][m.tc] = if (m.promo != null) ChessPiece.of(m.promo, piece.color) else piece
+        var landed = if (m.promo != null) ChessPiece.of(m.promo, piece.color) else piece
+        if (capture && capturedType != null && capturedType != PieceType.KING) {
+            if (variant == GameVariant.CAPTURE_TRANSFORM) {
+                landed = ChessPiece.of(capturedType, piece.color)
+            } else if (variant == GameVariant.PAWN_CAPTURE_TRANSFORM && piece.type == PieceType.PAWN) {
+                landed = ChessPiece.of(capturedType, piece.color)
+            }
+        }
+        board[m.tr][m.tc] = landed
         if (capture) {
             if (variant == GameVariant.ATOMIC) explode(m.tr, m.tc, u, false)
             else if (variant == GameVariant.NUCLEAR_BISHOPS && piece.type == PieceType.BISHOP) explode(m.tr, m.tc, u, true)
@@ -570,7 +634,7 @@ class ChessBoardController(
             uu.restore(board)
             if (ok) legal.add(m)
         }
-        if (variant == GameVariant.ANTICHESS || variant == GameVariant.MANDATORY_CAPTURE) {
+        if (variant == GameVariant.ANTICHESS || variant == GameVariant.MANDATORY_CAPTURE || variant == GameVariant.FORCE_CAPTURE) {
             if (legal.any { it.isCapture }) legal.removeAll { !it.isCapture }
         }
         return legal

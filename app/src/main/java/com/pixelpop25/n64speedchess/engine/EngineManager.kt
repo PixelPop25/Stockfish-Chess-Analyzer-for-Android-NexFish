@@ -11,6 +11,7 @@ import com.pixelpop25.n64speedchess.chess.ChessBoardController
 import com.pixelpop25.n64speedchess.chess.GameResult
 import com.pixelpop25.n64speedchess.chess.PieceColor
 import com.pixelpop25.n64speedchess.chess.SimpleEngine
+import com.pixelpop25.n64speedchess.chess.VariantEngine
 import com.pixelpop25.n64speedchess.data.AnalysisDao
 import com.pixelpop25.n64speedchess.data.AnalyzedPositionEntity
 import kotlinx.coroutines.CancellationException
@@ -246,7 +247,10 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
         }
         return withContext(Dispatchers.Default) {
             val ctx = coroutineContext
-            SimpleEngine.chooseMove(pos, elo, timeMs.coerceIn(150, 5_000), shouldStop = { !ctx.isActive })
+            if (pos.variant.standardRules)
+                SimpleEngine.chooseMove(pos, elo, timeMs.coerceIn(150, 5_000), shouldStop = { !ctx.isActive })
+            else
+                VariantEngine.chooseMove(pos, elo, timeMs.coerceIn(200, 5_000), shouldStop = { !ctx.isActive })
         }
     }
 
@@ -272,11 +276,17 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
     private suspend fun builtInAnalyze(pos: ChessBoardController, key: String, depth: Int, mpv: Int): EngineEval =
         withContext(Dispatchers.Default) {
             val ctx = coroutineContext
-            val d = if (pos.variant.standardRules) depth.coerceIn(2, 8) else depth.coerceIn(2, 7)
-            val res = SimpleEngine.search(pos, d, 1_200, mpv, shouldStop = { !ctx.isActive })
+            val res = if (pos.variant.standardRules) {
+                val d = depth.coerceIn(2, 8)
+                SimpleEngine.search(pos, d, 1_200, mpv, shouldStop = { !ctx.isActive })
+            } else {
+                // Dedicated offline variant search (no Stockfish) — legal under house rules
+                VariantEngine.analyze(pos, depth, mpv, 1_400, shouldStop = { !ctx.isActive })
+            }
+            val src = if (pos.variant.standardRules) "Built-in engine" else "Variant · ${VariantEngine.profile(pos.variant).label}"
             val lines = res.lines.map { EngineLine(it.uci, it.scoreCp, it.mateIn, it.pv) }
             val best = lines.firstOrNull()
-            EngineEval(key, best?.scoreCp ?: 0, best?.mateIn, lines, res.depth, "Built-in engine", mpv)
+            EngineEval(key, best?.scoreCp ?: 0, best?.mateIn, lines, res.depth, src, mpv)
         }
 
     // ------------------------------------------------------------------ online engines

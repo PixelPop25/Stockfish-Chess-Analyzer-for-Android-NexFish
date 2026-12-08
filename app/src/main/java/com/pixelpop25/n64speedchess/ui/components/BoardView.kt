@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.pixelpop25.n64speedchess.chess.ChessBoardController
 import com.pixelpop25.n64speedchess.chess.ChessPiece
 import com.pixelpop25.n64speedchess.chess.Sq
@@ -56,6 +58,7 @@ import com.pixelpop25.n64speedchess.ui.theme.BoardLastMove
 import com.pixelpop25.n64speedchess.ui.theme.BoardLegalDot
 import com.pixelpop25.n64speedchess.ui.theme.BoardSelected
 import com.pixelpop25.n64speedchess.ui.theme.BoardPremoveTint
+import com.pixelpop25.n64speedchess.ui.theme.LocalBoardTheme
 import com.pixelpop25.n64speedchess.ui.theme.LocalNexusColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -87,6 +90,7 @@ fun ChessBoardView(
     overlay: @Composable BoxScope.() -> Unit = {}
 ) {
     val colors = LocalNexusColors.current
+    val boardTheme = LocalBoardTheme.current
     val tap = rememberUpdatedState(onTap)
     val shape = RoundedCornerShape(10.dp)
 
@@ -96,21 +100,41 @@ fun ChessBoardView(
     var animFrom by remember { mutableStateOf<Sq?>(null) }
     var animTo by remember { mutableStateOf<Sq?>(null) }
 
-    LaunchedEffect(lastFrom, lastTo, version) {
+    // Drag state (Lichess-style piece dragging)
+    var dragPiece by remember { mutableStateOf<ChessPiece?>(null) }
+    var dragFrom by remember { mutableStateOf<Sq?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var dragOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    // Only animate once per distinct lastFrom→lastTo pair (never loop on version bumps)
+    var lastAnimatedKey by remember { mutableStateOf<Pair<Sq, Sq>?>(null) }
+    LaunchedEffect(lastFrom, lastTo) {
         if (lastFrom != null && lastTo != null) {
-            // Piece already sits on lastTo in the model — animate a copy from from→to
+            val key = lastFrom to lastTo
+            if (key == lastAnimatedKey) return@LaunchedEffect
+            lastAnimatedKey = key
             animPiece = controller.board[lastTo.first][lastTo.second]
             animFrom = lastFrom
             animTo = lastTo
             progress.snapTo(0f)
             progress.animateTo(1f, animationSpec = tween(moveAnimMs, easing = FastOutSlowInEasing))
+            // Leave piece visible at destination by clearing anim state once only
             animPiece = null
             animFrom = null
             animTo = null
+        } else {
+            lastAnimatedKey = null
         }
     }
 
     val animating = animPiece != null && animFrom != null && animTo != null && progress.value < 0.999f
+    val dragging = dragPiece != null && dragFrom != null
+
+    fun screenToBoard(x: Float, y: Float, cell: Float): Sq {
+        val dc = (x / cell).toInt().coerceIn(0, 7)
+        val dr = (y / cell).toInt().coerceIn(0, 7)
+        return (if (flipped) 7 - dr else dr) to (if (flipped) 7 - dc else dc)
+    }
 
     Box(
         modifier = modifier
@@ -118,15 +142,45 @@ fun ChessBoardView(
             .aspectRatio(1f)
             .clip(shape)
             .border(2.dp, colors.accentSoft.copy(alpha = 0.5f), shape)
-            .pointerInput(interactive, flipped) {
-                if (interactive) {
-                    detectTapGestures { off ->
-                        val s = size.width / 8f
-                        val dc = (off.x / s).toInt().coerceIn(0, 7)
-                        val dr = (off.y / s).toInt().coerceIn(0, 7)
-                        tap.value(if (flipped) 7 - dr else dr, if (flipped) 7 - dc else dc)
-                    }
+            .pointerInput(interactive, flipped, version) {
+                if (!interactive) return@pointerInput
+                val cell = size.width / 8f
+                // Primary: tap-to-move (always works)
+                detectTapGestures { off ->
+                    val sq = screenToBoard(off.x, off.y, cell)
+                    tap.value(sq.first, sq.second)
                 }
+            }
+            .pointerInput(interactive, flipped) {
+                if (!interactive) return@pointerInput
+                val cell = size.width / 8f
+                // Hold-drag is visual only: scale up, follow finger, snap back on release (no move)
+                detectDragGestures(
+                    onDragStart = { off ->
+                        val sq = screenToBoard(off.x, off.y, cell)
+                        val piece = controller.board[sq.first][sq.second]
+                        if (piece != null) {
+                            dragFrom = sq
+                            dragPiece = piece
+                            dragOffset = off
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        if (dragPiece != null) {
+                            change.consume()
+                            dragOffset = change.position
+                        }
+                    },
+                    onDragEnd = {
+                        // Cancel — piece falls back; taps alone play moves
+                        dragPiece = null
+                        dragFrom = null
+                    },
+                    onDragCancel = {
+                        dragPiece = null
+                        dragFrom = null
+                    }
+                )
             }
     ) {
         // squares + highlights
@@ -137,7 +191,7 @@ fun ChessBoardView(
             fun fill(sq: Sq, color: Color) = drawRect(color, topLeft(sq.first, sq.second), Size(s, s))
 
             for (r in 0..7) for (c in 0..7) {
-                fill(r to c, if ((r + c) % 2 == 0) colors.boardLight else colors.boardDark)
+                fill(r to c, if ((r + c) % 2 == 0) boardTheme.light else boardTheme.dark)
             }
             if (lastFrom != null) fill(lastFrom, BoardLastMove)
             if (lastTo != null) fill(lastTo, BoardLastMove)
@@ -171,8 +225,9 @@ fun ChessBoardView(
                         val light = (r + c) % 2 == 0
                         val label = if (light) Color(0xFF8A6A4A) else Color(0xFFF1DDBA)
                         val hideDest = animating && animTo != null && r == animTo!!.first && c == animTo!!.second
+                        val hideDrag = dragging && dragFrom != null && r == dragFrom!!.first && c == dragFrom!!.second
                         Box(Modifier.weight(1f).fillMaxHeight()) {
-                            if (piece != null && !hideDest) {
+                            if (piece != null && !hideDest && !hideDrag) {
                                 Image(
                                     painter = painterResource(PieceImages.res(piece)),
                                     contentDescription = null,
@@ -254,6 +309,28 @@ fun ChessBoardView(
                 ) {
                     Text(glyph.take(2), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
                 }
+            }
+        }
+
+        // Floating piece while dragging (Lichess-style)
+        if (dragging && dragPiece != null) {
+            BoxWithConstraints(Modifier.fillMaxSize().zIndex(10f)) {
+                val cellDp = maxWidth / 8
+                val density = LocalDensity.current
+                val cellPx = with(density) { cellDp.toPx() }
+                Image(
+                    painter = painterResource(PieceImages.res(dragPiece!!)),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (dragOffset.x - cellPx / 2f).roundToInt(),
+                                (dragOffset.y - cellPx / 2f).roundToInt()
+                            )
+                        }
+                        .size(cellDp * 2.5f)
+                        .padding(1.dp)
+                )
             }
         }
 

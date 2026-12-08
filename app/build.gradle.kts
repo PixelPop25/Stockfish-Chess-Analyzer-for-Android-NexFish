@@ -15,7 +15,7 @@ android {
         // while online Stockfish API works across all Android versions with INTERNET permission.
         targetSdk = 28
         versionCode = 25
-        versionName = "2.5.0"
+        versionName = "2.6.0-NexFish"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

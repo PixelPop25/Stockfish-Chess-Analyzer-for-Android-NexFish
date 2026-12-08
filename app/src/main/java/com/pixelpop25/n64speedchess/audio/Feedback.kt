@@ -126,7 +126,7 @@ class Feedback(context: Context) {
         } catch (_: Exception) { }
     }
 
-    fun onMove() { play(sMove) }
+    fun onMove() { play(sMove); buzz(12, 80) }
     fun onCapture() { play(sCapture); buzz(18, 120) }
     fun onCheck() { play(sCheck); buzz(55, 255) }
     fun onGameOver() { play(sOver); buzz(120, 200) }
