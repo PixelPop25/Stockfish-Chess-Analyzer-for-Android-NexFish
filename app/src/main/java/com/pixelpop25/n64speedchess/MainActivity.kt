@@ -222,8 +222,7 @@ fun NexusApp(
                 )
             }
         }
-    }
-}
+            }
 
 @Composable
 private fun PlayTab(session: GameSession, colors: NexusColors) {
