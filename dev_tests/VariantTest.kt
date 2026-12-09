@@ -40,6 +40,9 @@ fun main() {
     c = ChessBoardController(GameVariant.STANDARD)
     c.loadFen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
     expect("stalemate", c.isStalemate)
+    c.loadFen("4k3/8/8/8/8/8/8/8 w - - 0 1")
+    expect("missing king is a decisive result, not stalemate",
+        c.isGameOver && c.winner == PieceColor.BLACK && !c.isStalemate)
 
     // --- atomic
     c = ChessBoardController(GameVariant.ATOMIC)
@@ -139,6 +142,9 @@ fun main() {
     c.loadFen("r3k3/8/8/8/8/8/8/P7 b - - 0 1")
     play(c, "Rxa1")
     expect("horde black wins when all pawns captured", c.isGameOver && c.winner == PieceColor.BLACK)
+    c.loadFen("8/8/8/8/8/8/8/P7 w - - 0 1")
+    expect("horde wins when the opposing king is missing",
+        c.isGameOver && c.winner == PieceColor.WHITE && !c.isStalemate)
 
     // --- bloodlust
     c = ChessBoardController(GameVariant.MANDATORY_CAPTURE)

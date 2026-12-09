@@ -80,7 +80,7 @@ class GameSession(
     var matchState by mutableStateOf(MatchState.SETUP); private set
     var colorChoice by mutableStateOf(ColorChoice.WHITE)
     var humanColor by mutableStateOf(PieceColor.WHITE); private set
-    var engineElo by mutableIntStateOf(2000)
+    var engineElo by mutableIntStateOf(1800)
     /** When set, the engine side plays in this legend's style. */
     var opponentBot by mutableStateOf<com.pixelpop25.n64speedchess.chess.LegendBot?>(null)
     var timeControl by mutableStateOf(TimeControl.CLASSICAL_30)
@@ -436,20 +436,13 @@ class GameSession(
                 val bot = opponentBot
                 val mv = if (bot != null) {
                     // 1) Real-game SAN book when the line matches
-                    val bookSan = com.pixelpop25.n64speedchess.chess.LegendMoveBook.suggestSan(bot, snapshot.moveHistorySan)
+                    val bookSan = com.pixelpop25.n64speedchess.chess.LegendMoveBook.suggestSan(bot, controller.moveHistorySan)
                     val bookUci = bookSan?.let { snapshot.findMoveBySan(it)?.uci() }
                     if (bookUci != null && snapshot.isLegalUci(bookUci)) {
                         bookUci
                     } else {
-                        // 2) Off-book: half of legend Elo so personality bias beats pure engine strength
-                        val offBookElo = (bot.strength / 2).coerceIn(800, 2000)
-                        val e = engine.analyze(snapshot, depth = 12, multiPv = 4)
-                        val lines = e.lines.map { it.uci to it.scoreCp }
-                        val styled = com.pixelpop25.n64speedchess.chess.LegendStylePicker.pickUci(
-                            bot, lines, snapshot.activeColor, snapshot.moveHistoryUci.size, snapshot.toFen()
-                        )
-                        styled ?: engine.chooseMove(snapshot, offBookElo, thinkTimeMs())
-                            ?: e.bestMove.ifBlank { null }
+                        // 2) Off-book: let the engine play at the legend's configured strength.
+                        engine.chooseMove(snapshot, bot.strength, thinkTimeMs())
                     }
                 } else {
                     engine.chooseMove(snapshot, engineElo, thinkTimeMs())

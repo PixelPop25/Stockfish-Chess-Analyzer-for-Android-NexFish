@@ -17,7 +17,9 @@ The bundled Stockfish 19 executable is ARM64. Other compatible local versions ca
 
 - Bundled Stockfish 19, selectable local UCI engine, and online APIs
 - PGN paste → sanitization → analysis with evaluation bar + move classification
-- Adaptive engine sparring (Elo-limited)
+- Adaptive engine sparring (starts at 1800 Elo; adjustable)
+- Legend-vs-legend battles using bundled game databases with Elo-matched engine fallback
+- Variant-aware king-loss and no-legal-move results (Horde and Anti-Chess retain their special rules)
 - Multi-profile local storage (Room)
 - Glass / modern Compose UI
   

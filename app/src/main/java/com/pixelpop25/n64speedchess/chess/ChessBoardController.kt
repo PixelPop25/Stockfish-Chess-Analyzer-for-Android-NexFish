@@ -805,10 +805,16 @@ class ChessBoardController(
                 else !isSquareAttacked(own.first, own.second, color.opposite)
             }
             GameVariant.RACING_KINGS -> {
-                (own == null || !isSquareAttacked(own.first, own.second, color.opposite)) &&
-                    (enemyKing == null || !isSquareAttacked(enemyKing.first, enemyKing.second, color))
+                own != null && enemyKing != null &&
+                    !isSquareAttacked(own.first, own.second, color.opposite) &&
+                    !isSquareAttacked(enemyKing.first, enemyKing.second, color)
             }
-            else -> own == null || !isSquareAttacked(own.first, own.second, color.opposite)
+            GameVariant.HORDE -> if (color == PieceColor.WHITE && own == null) {
+                true
+            } else {
+                own != null && !isSquareAttacked(own.first, own.second, color.opposite)
+            }
+            else -> own != null && !isSquareAttacked(own.first, own.second, color.opposite)
         }
     }
 
@@ -1148,7 +1154,14 @@ class ChessBoardController(
             }
             GameVariant.HORDE -> {
                 if (countPieces(PieceColor.WHITE) == 0) return win(PieceColor.BLACK, "Black captured the whole horde")
-                if (bk == null && wk != null) return win(PieceColor.WHITE, "Black has no king")
+                if (bk == null) return win(PieceColor.WHITE, "Black has no king")
+                if (noMoves) {
+                    return if (activeColor == PieceColor.WHITE) {
+                        win(PieceColor.BLACK, "Black wins: the horde has no legal moves")
+                    } else {
+                        win(PieceColor.WHITE, "White wins: Black has no legal moves")
+                    }
+                }
             }
             GameVariant.ANTICHESS -> {
                 if (countPieces(activeColor) == 0) return win(activeColor, "${colName(activeColor)} lost every piece")

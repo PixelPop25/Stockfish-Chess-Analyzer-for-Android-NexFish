@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
 
 }
 
-enum class AppScreen { PLAY, ACADEMY, GAMES, SETTINGS }
+enum class AppScreen { PLAY, LEGEND_BATTLE, ACADEMY, GAMES, SETTINGS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,11 +107,13 @@ fun NexusApp(
     val scope = rememberCoroutineScope()
     // Separate board instances so switching tabs never wipes the other tab's state
     val playSession = remember { GameSession(scope, engine, feedback) }
+    val legendBattleSession = remember { LegendBattleSession(scope, engine) }
     val academySession = remember { GameSession(scope, engine, feedback) }
     val gamesSession = remember { GameSession(scope, engine, feedback) }
     DisposableEffect(Unit) {
         onDispose {
             playSession.close()
+            legendBattleSession.close()
             academySession.close()
             gamesSession.close()
         }
@@ -171,6 +173,7 @@ fun NexusApp(
                 data class Tab(val s: AppScreen, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
                 val tabs = listOf(
                     Tab(AppScreen.PLAY, "Play", Icons.Default.SportsEsports),
+                    Tab(AppScreen.LEGEND_BATTLE, "Bot vs Bot", Icons.Default.SmartToy),
                     Tab(AppScreen.ACADEMY, "Academy", Icons.Default.School),
                     Tab(AppScreen.GAMES, "Games", Icons.Default.ContentPaste),
                     Tab(AppScreen.SETTINGS, "Settings", Icons.Default.Settings)
@@ -196,6 +199,7 @@ fun NexusApp(
         Box(Modifier.fillMaxSize().padding(pad).padding(horizontal = 12.dp)) {
             when (screen) {
                 AppScreen.PLAY -> PlayTab(playSession, colors, status.message)
+                AppScreen.LEGEND_BATTLE -> LegendBattleTab(legendBattleSession, colors)
                 AppScreen.ACADEMY -> AcademyTab(academySession, colors)
                 AppScreen.GAMES -> GamesTab(gamesSession, colors)
                 AppScreen.SETTINGS -> SettingsTab(
@@ -435,31 +439,6 @@ private fun PlayTab(session: GameSession, colors: NexusColors, engineMessage: St
             Text(engineMessage, color = colors.danger, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
 
-        // Move list strip
-        val sans = session.controller.moveHistorySan
-        val movePositions = session.controller.positionFens()
-        if (sans.isNotEmpty()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                sans.forEachIndexed { i, san ->
-                    val fields = movePositions.getOrNull(i)?.split(' ')
-                    val num = "${fields?.getOrNull(5)?.toIntOrNull() ?: (i / 2 + 1)}" +
-                        if (fields?.getOrNull(1) == "b") "..." else "."
-                    Text(
-                        "$num$san",
-                        color = if (i == sans.lastIndex) colors.accent else colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (i == sans.lastIndex) FontWeight.SemiBold else FontWeight.Normal
-                    )
-                }
-            }
-        }
-
         Spacer(Modifier.height(10.dp))
 
         // 5-button control bar
@@ -551,7 +530,7 @@ private fun PlayTab(session: GameSession, colors: NexusColors, engineMessage: St
         GlassCard(Modifier.fillMaxWidth()) {
             SectionLabel("ENGINE STRENGTH  ${session.engineElo}")
             Text(
-                "Default 2000 Elo. Lower the slider to handicap vs-engine games. Suggestions and Engine Move always use max strength.",
+                "Starts at 1800 Elo. Adjust strength for vs-engine games. Suggestions and Engine Move use full strength.",
                 color = colors.textSecondary,
                 fontSize = 11.sp
             )
@@ -629,7 +608,6 @@ private fun PlayTab(session: GameSession, colors: NexusColors, engineMessage: St
                         selected = session.opponentBot == bot,
                         onClick = {
                             session.opponentBot = bot
-                            session.engineElo = (bot.strength / 2).coerceIn(800, 2000)  // off-book uses half Elo so style > pure strength
                         },
                         label = {
                             Text(
@@ -716,6 +694,95 @@ private fun ClockChip(label: String, ms: Long, active: Boolean, colors: NexusCol
         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("$label ", color = colors.textSecondary, fontSize = 12.sp)
             Text(text, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+private fun LegendBattleTab(session: LegendBattleSession, colors: NexusColors) {
+    val version = session.version
+    var whiteMenu by remember { mutableStateOf(false) }
+    var blackMenu by remember { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SectionLabel("LEGEND BATTLE")
+        Text(
+            "Watch two legends play from their real-game databases. When a book move is unavailable, the engine uses that legend's Elo.",
+            color = colors.textSecondary,
+            fontSize = 12.sp
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) {
+                Button(onClick = { whiteMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("White: ${session.whiteBot.displayName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DropdownMenu(expanded = whiteMenu, onDismissRequest = { whiteMenu = false }) {
+                    LegendBot.entries.forEach { bot ->
+                        DropdownMenuItem(
+                            text = { Text("${bot.displayName} · ${bot.strength}") },
+                            onClick = { session.whiteBot = bot; whiteMenu = false }
+                        )
+                    }
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                Button(onClick = { blackMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Black: ${session.blackBot.displayName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DropdownMenu(expanded = blackMenu, onDismissRequest = { blackMenu = false }) {
+                    LegendBot.entries.forEach { bot ->
+                        DropdownMenuItem(
+                            text = { Text("${bot.displayName} · ${bot.strength}") },
+                            onClick = { session.blackBot = bot; blackMenu = false }
+                        )
+                    }
+                }
+            }
+        }
+        ChessBoardView(
+            controller = session.controller,
+            version = version,
+            flipped = false,
+            selected = null,
+            targets = emptyList(),
+            lastFrom = session.lastFrom,
+            lastTo = session.lastTo,
+            premove = null,
+            arrows = emptyList(),
+            interactive = false,
+            onTap = {},
+            modifier = Modifier.fillMaxWidth(),
+            moveAnimMs = 180
+        )
+        Text(session.status, color = colors.accent, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { session.newGame() },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.surface)
+            ) {
+                Text("New Game", color = colors.textPrimary)
+            }
+            Button(
+                onClick = { if (session.running) session.pause() else session.start() },
+                modifier = Modifier.weight(1f),
+                enabled = !session.thinking || session.running,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+            ) {
+                Text(if (session.running) "Pause" else "Start", color = if (colors.isDark) colors.bg else Color.White)
+            }
+            Button(
+                onClick = { session.step() },
+                modifier = Modifier.weight(1f),
+                enabled = !session.running && !session.thinking && !session.controller.isGameOver,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.surface)
+            ) {
+                Text("Next Move", color = colors.textPrimary)
+            }
         }
     }
 }
