@@ -754,7 +754,7 @@ private fun LegendBattleTab(session: LegendBattleSession, colors: NexusColors) {
             premove = null,
             arrows = emptyList(),
             interactive = false,
-            onTap = {},
+            onTap = { _, _ -> },
             modifier = Modifier.fillMaxWidth(),
             moveAnimMs = 180
         )
