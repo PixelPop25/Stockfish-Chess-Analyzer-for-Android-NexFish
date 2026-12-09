@@ -1,20 +1,21 @@
-# N64 Speedchess — Hybrid Online / Offline Chess Suite
+# NexFish — Hybrid Online / Offline Chess Suite
 
 Lightweight Android chess app focused on analysis, sparring, puzzles, and training.
 
 ## Design
 
-Modern phones are almost always online, so:
+Choose one engine source in Settings:
 
-- **Default**: Online-only Stockfish APIs (stockfish.online + chess-api.com fallback). Local Stockfish is not started unless you select an offline/automatic mode.
-- **Optional Offline**: Load a local Stockfish binary (ARM64) via Storage Access Framework if you want true offline play or higher depth.
+- **Auto (default)**: bundled Stockfish 19 for standard chess, works offline.
+- **Offline**: Stockfish binary selected from a folder in Settings.
+- **Online**: stockfish.online and chess-api.com APIs.
 - Custom-rule variants use the built-in rules-aware engine because online Stockfish does not support their rules.
 
-No paid APIs. No cloud accounts required for core features. APK stays small.
+The bundled Stockfish 19 executable is ARM64. Other compatible local versions can be selected in Offline mode.
 
 ## Features
 
-- Hybrid engine manager (Online-first + optional local UCI)
+- Bundled Stockfish 19, selectable local UCI engine, and online APIs
 - PGN paste → sanitization → analysis with evaluation bar + move classification
 - Adaptive engine sparring (Elo-limited)
 - Multi-profile local storage (Room)
@@ -24,13 +25,15 @@ No paid APIs. No cloud accounts required for core features. APK stays small.
 
 1. Push this repo to GitHub.
 2. Go to **Actions** → the "Android Build" workflow runs automatically (or trigger it manually).
-3. Download the **N64Speedchess-debug** artifact and sideload it.
+3. Download the **nexfish.Bundle** pre-release APK and sideload it.
 
-## Offline Engine (optional)
+## Selecting another offline engine
 
 1. Download an Android arm64 Stockfish build.
 2. In the app choose "Select Stockfish Folder" and pick the folder that contains the binary (and any `.nnue` files).
-3. The app copies it into private storage and runs it via UCI.
+3. Choose Offline in Settings. The app copies the binary into private storage and runs it via UCI.
+
+The bundled Stockfish 19 binary is distributed under GPL-3.0-or-later; its license is included at `app/src/main/assets/stockfish-19-Copying.txt`. The matching source is available from the [official Stockfish sf_19 release](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19).
 
 
 Built with Kotlin + Jetpack Compose + Room.

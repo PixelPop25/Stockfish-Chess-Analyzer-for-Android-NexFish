@@ -14,8 +14,8 @@ android {
         // targetSdk 28 keeps sideloaded offline binary execution supported on older/test targets
         // while online Stockfish API works across all Android versions with INTERNET permission.
         targetSdk = 28
-        versionCode = 25
-        versionName = "2.6.0-NexFish"
+        versionCode = 26
+        versionName = "2.7.0-pre1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

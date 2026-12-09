@@ -30,7 +30,7 @@ fun main() = runBlocking {
     s.colorChoice = ColorChoice.WHITE
     s.startMatch()
     expect("match running, human white", s.matchState == MatchState.RUNNING && s.humanColor == PieceColor.WHITE && !s.flipped)
-    expect("clocks set", s.whiteMs == 180_000L)
+    expect("30-minute clock is the default", s.timeControl == TimeControl.CLASSICAL_30 && s.whiteMs == 1_800_000L)
 
     // human plays e4 via taps
     s.onSquareTap(sq("e2").first, sq("e2").second)

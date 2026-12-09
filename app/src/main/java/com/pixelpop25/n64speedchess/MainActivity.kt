@@ -156,7 +156,7 @@ fun NexusApp(
                         when (status.mode) {
                             EngineMode.ONLINE_ONLY -> "ONLINE"
                             EngineMode.OFFLINE_ONLY -> "OFFLINE"
-                            EngineMode.AUTO -> if (status.offlineReady) "AUTO" else "ONLINE"
+                            EngineMode.AUTO -> "AUTO · SF19"
                         },
                         color = colors.accent,
                         fontSize = 11.sp,
@@ -1271,7 +1271,17 @@ private fun SettingsTab(
                     FilterChip(
                         selected = mode == m,
                         onClick = { onMode(m) },
-                        label = { Text(m.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }, fontSize = 11.sp, maxLines = 1) }
+                        label = {
+                            Text(
+                                when (m) {
+                                    EngineMode.AUTO -> "Auto (SF19)"
+                                    EngineMode.OFFLINE_ONLY -> "Offline"
+                                    EngineMode.ONLINE_ONLY -> "Online"
+                                },
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
                     )
                 }
             }
@@ -1284,7 +1294,7 @@ private fun SettingsTab(
                 Text("Select Stockfish folder (ARM64)", color = if (colors.isDark) colors.bg else Color.White)
             }
             Text(
-                "Pick the extracted folder that contains the Stockfish binary and any .nnue nets.",
+                "Auto uses bundled Stockfish 19; Offline uses this selected engine; Online uses the Stockfish APIs.",
                 color = colors.textSecondary,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 6.dp)

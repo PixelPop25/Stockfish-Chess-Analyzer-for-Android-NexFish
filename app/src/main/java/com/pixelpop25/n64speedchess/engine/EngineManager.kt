@@ -50,9 +50,9 @@ data class EngineStatus(
 )
 
 /**
- * One place for every engine the app can use. ONLINE_ONLY is the default; AUTO and OFFLINE_ONLY
- * explicitly allow local Stockfish. Custom-rule variants always use the built-in rules-aware engine,
- * because neither online nor standard UCI engines understand their rules.
+ * One place for every engine the app can use. AUTO uses bundled Stockfish 19, OFFLINE_ONLY uses the
+ * user-selected local engine, and ONLINE_ONLY uses the online APIs. Custom-rule variants always use
+ * the built-in rules-aware engine, because neither online nor standard UCI engines understand their rules.
  *
  * All analysis functions are cancellable suspend functions and return an [EngineEval] stamped with
  * the position it belongs to, so a late answer for an old board can never be shown for a new one.
@@ -64,12 +64,12 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
     private val prefs = context.getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
     private val memory = LruCache<String, EngineEval>(24000)
 
-    private val _status = MutableStateFlow(EngineStatus("Starting…", false, null, EngineMode.ONLINE_ONLY))
+    private val _status = MutableStateFlow(EngineStatus("Starting…", false, null, EngineMode.AUTO))
     val status: StateFlow<EngineStatus> = _status
 
     @Volatile private var mode: EngineMode = runCatching {
-        EngineMode.valueOf(prefs.getString("mode", EngineMode.ONLINE_ONLY.name) ?: EngineMode.ONLINE_ONLY.name)
-    }.getOrDefault(EngineMode.ONLINE_ONLY)
+        EngineMode.valueOf(prefs.getString("mode", EngineMode.AUTO.name) ?: EngineMode.AUTO.name)
+    }.getOrDefault(EngineMode.AUTO)
 
     private var uci: UciEngine? = null
     private val uciStartMutex = Mutex()
@@ -90,10 +90,8 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
     fun setMode(m: EngineMode) {
         mode = m
         prefs.edit().putString("mode", m.name).apply()
-        if (m == EngineMode.ONLINE_ONLY) {
-            uci?.quit()
-            uci = null
-        }
+        uci?.quit()
+        uci = null
         publish("")
         if (m != EngineMode.ONLINE_ONLY) scope.launch { ensureOffline() }
     }
@@ -105,10 +103,10 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
         val name = off?.name
         val label = when {
             mode == EngineMode.ONLINE_ONLY -> "Online Stockfish"
-            off != null && mode == EngineMode.OFFLINE_ONLY -> "$name (offline)"
-            off != null -> "$name (offline) + online"
-            mode == EngineMode.OFFLINE_ONLY -> "Built-in engine (no local Stockfish found)"
-            else -> "Online Stockfish + built-in engine"
+            off != null && mode == EngineMode.OFFLINE_ONLY -> "$name (selected folder)"
+            off != null -> "$name (bundled)"
+            mode == EngineMode.OFFLINE_ONLY -> "Selected offline engine unavailable"
+            else -> "Bundled Stockfish 19 unavailable"
         }
         _status.value = EngineStatus(label, off != null, name, mode, message)
     }
@@ -196,7 +194,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                     )
                 }
             }
-            if (result == null && mode != EngineMode.OFFLINE_ONLY && allowOnline) {
+            if (result == null && mode == EngineMode.ONLINE_ONLY && allowOnline) {
                 result = onlineAnalyze(pos, fen, key, depth.coerceIn(1, 15))
             }
         }
@@ -237,7 +235,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                     if (mv != null && pos.isLegalUci(mv)) return mv
                 }
             }
-            if (mode != EngineMode.OFFLINE_ONLY) {
+            if (mode == EngineMode.ONLINE_ONLY) {
                 val d = when {
                     elo < 1000 -> 1
                     elo < 1300 -> 3
@@ -404,10 +402,10 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
 
     private val fullStrength = listOf("setoption name UCI_LimitStrength value false", "setoption name Skill Level value 20")
 
-    private fun offlineBinary(): File? {
-        if (bundledBin.exists() && bundledBin.length() > 100_000) return bundledBin
-        if (installedBin.exists()) return installedBin
-        return null
+    private fun offlineBinary(): File? = when (mode) {
+        EngineMode.AUTO -> bundledBin.takeIf { it.exists() && it.length() > 100_000 }
+        EngineMode.OFFLINE_ONLY -> installedBin.takeIf { it.exists() && it.length() > 100_000 }
+        EngineMode.ONLINE_ONLY -> null
     }
 
     /** Starts (or returns) the local engine; null if none is installed or it will not run. */
@@ -577,8 +575,10 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                 else "No engine executable found in that folder."
                 return@withContext Result.failure(Exception(hint))
             }
-            uci?.quit()
-            uci = null
+            if (mode == EngineMode.OFFLINE_ONLY) {
+                uci?.quit()
+                uci = null
+            }
             installedDir.listFiles()?.forEach { it.delete() }
             for (n in nnues) copyDoc(n, File(installedDir, n.name ?: "net.nnue"))
             var lastError = "Engine did not respond"
@@ -588,7 +588,7 @@ class EngineManager(private val context: Context, private val dao: AnalysisDao) 
                 val e = UciEngine(installedBin, installedDir)
                 val err = e.start()
                 if (err == null) {
-                    uci = e
+                    if (mode == EngineMode.OFFLINE_ONLY) uci = e else e.quit()
                     publish("")
                     return@withContext Result.success("${e.name} installed (${c.doc.name})")
                 }

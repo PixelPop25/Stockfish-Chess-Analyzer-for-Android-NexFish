@@ -83,7 +83,7 @@ class GameSession(
     var engineElo by mutableIntStateOf(2000)
     /** When set, the engine side plays in this legend's style. */
     var opponentBot by mutableStateOf<com.pixelpop25.n64speedchess.chess.LegendBot?>(null)
-    var timeControl by mutableStateOf(TimeControl.CLASSICAL_10)
+    var timeControl by mutableStateOf(TimeControl.CLASSICAL_30)
     var whiteMs by mutableLongStateOf(0L); private set
     var blackMs by mutableLongStateOf(0L); private set
     var thinking by mutableStateOf(false); private set
@@ -448,14 +448,14 @@ class GameSession(
                         val styled = com.pixelpop25.n64speedchess.chess.LegendStylePicker.pickUci(
                             bot, lines, snapshot.activeColor, snapshot.moveHistoryUci.size, snapshot.toFen()
                         )
-                        styled ?: engine.chooseMove(snapshot, offBookElo, thinkTimeMs().coerceAtLeast(400))
+                        styled ?: engine.chooseMove(snapshot, offBookElo, thinkTimeMs())
                             ?: e.bestMove.ifBlank { null }
                     }
                 } else {
-                    engine.chooseMove(snapshot, engineElo, thinkTimeMs().coerceAtLeast(400))
+                    engine.chooseMove(snapshot, engineElo, thinkTimeMs())
                 }
                 val spent = (System.nanoTime() - t0) / 1_000_000
-                if (spent < 400) delay(400 - spent)
+                if (spent < 150) delay(150 - spent)
                 if (mv != null && currentKey() == key && matchState == MatchState.RUNNING && !branchMode) {
                     val m = controller.findLegalMove(mv)
                     if (m != null) {
@@ -489,7 +489,7 @@ class GameSession(
         if (!vsEngine) return 900
         val remaining = if (engineColor == PieceColor.WHITE) whiteMs else blackMs
         val inc = timeControl.incrementSec * 1000L
-        return (remaining / 35 + inc * 6 / 10).coerceIn(250L, 3500L)
+        return (remaining / 60 + inc * 3 / 10).coerceIn(150L, 1500L)
     }
 
     /** Free play: let the engine choose a move for the side to move. */
@@ -526,7 +526,7 @@ class GameSession(
         engineJob = scope.launch {
             try {
                 // Full strength fallback when no live analysis is ready yet
-                val mv = engine.chooseMove(snapshot, elo = 3200, timeMs = 2500)
+                val mv = engine.chooseMove(snapshot, elo = 3200, timeMs = 1200)
                 if (mv != null && currentKey() == key) {
                     val m = controller.findLegalMove(mv)
                     if (m != null) {
